@@ -5,7 +5,7 @@ import {
   db, save, log, publicUser, publicSub, publicSettings, uid,
 } from './store.js';
 import {
-  attachUser, requireAuth, requireAdmin, createSession, destroySession, destroyAllSessions,
+  attachUser, requireAuth, requireAuthAllowPasswordChange, requireAdmin, createSession, destroySession, destroyAllSessions,
   verifyPassword, hashPassword, checkLoginRate, resetLoginRate,
   checkAccountLoginRate, resetAccountLoginRate, ensureAdmin,
 } from './auth.js';
@@ -303,7 +303,7 @@ api.post('/auth/logout', (req, res) => {
 });
 
 // 退出所有设备：作废该账号名下全部会话
-api.post('/auth/logout-all', requireAuth, (req, res) => {
+api.post('/auth/logout-all', requireAuthAllowPasswordChange, (req, res) => {
   destroySession(req, res);
   destroyAllSessions(req.user.id);
   res.json({ ok: true });
@@ -325,7 +325,8 @@ api.get('/me/subdomains', requireAuth, (req, res) => {
     : db.settings.maxPerUser;
   res.json({
     items: list,
-    quota: { used: list.filter((s) => s.status !== 'rejected').length, max: quotaMax },
+    // 已驳回与被暂停（管理员处置中）的子域不占用额度
+    quota: { used: list.filter((s) => s.status !== 'rejected' && s.status !== 'suspended').length, max: quotaMax },
   });
 });
 
@@ -417,7 +418,7 @@ api.delete('/me/subdomains/:id', requireAuth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-api.patch('/me/profile', requireAuth, wrap(async (req, res) => {
+api.patch('/me/profile', requireAuthAllowPasswordChange, wrap(async (req, res) => {
   const name = String(req.body?.name || '').trim();
   if (name) req.user.name = name.slice(0, 30);
   const pwd = String(req.body?.password || '');
@@ -428,6 +429,8 @@ api.patch('/me/profile', requireAuth, wrap(async (req, res) => {
       throw new InputError('当前密码不正确', 401);
     }
     req.user.passwordHash = hashPassword(pwd);
+    // 使用临时密码 / 管理员重置密码的用户：改密成功后解除强制改密标记
+    req.user.mustChangePassword = false;
     // 改密后注销该账号其它设备上的会话，只保留当前会话
     const keep = hashToken(req.sessionToken || '');
     db.sessions = db.sessions.filter((s) => s.userId !== req.user.id || s.tokenHash === keep);
@@ -437,6 +440,14 @@ api.patch('/me/profile', requireAuth, wrap(async (req, res) => {
 }));
 
 /* ================= 管理端 ================= */
+
+/** 管理员危险操作二次校验：需输入当前管理员密码（暂停解析 / 删除用户域名等） */
+function assertAdminPassword(req, what) {
+  const pw = String(req.body?.password || '');
+  if (!pw || !verifyPassword(pw, req.user.passwordHash)) {
+    throw new InputError(`${what}需要输入当前管理员密码`, 403);
+  }
+}
 
 /** 批量忽略某域名下所有待处理举报（管理员核实无问题 / 恢复解析时调用） */
 function ignoreReportsForFqdn(fqdn, admin, status = 'ignored') {
@@ -555,6 +566,7 @@ api.post('/admin/subdomains/:id/suspend', requireAdmin, wrap(async (req, res) =>
   const sub = db.subdomains.find((s) => s.id === req.params.id);
   if (!sub) throw new InputError('记录不存在', 404);
   if (sub.status === 'rejected') throw new InputError('已驳回的记录不能暂停', 400);
+  assertAdminPassword(req, '暂停解析');
   const reason = String(req.body?.reason || '').trim().slice(0, 120) || '管理员已暂停解析，等待复核';
   await suspendSubdomain(sub, reason, req.user.email || 'admin');
   res.json({ item: publicSub(sub) });
@@ -570,6 +582,7 @@ api.post('/admin/subdomains/:id/reject', requireAdmin, wrap(async (req, res) => 
 api.delete('/admin/subdomains/:id', requireAdmin, wrap(async (req, res) => {
   const sub = db.subdomains.find((s) => s.id === req.params.id);
   if (!sub) throw new InputError('记录不存在', 404);
+  assertAdminPassword(req, '删除域名');
   await deleteSubdomain(sub, req.user);
   res.json({ ok: true });
 }));
@@ -578,7 +591,7 @@ api.get('/admin/users', requireAdmin, (req, res) => {
   const items = db.users.map((u) => ({
     ...publicUser(u),
     quota: Number.isFinite(Number(u.quota)) && Number(u.quota) > 0 ? Number(u.quota) : null,
-    subCount: db.subdomains.filter((s) => s.userId === u.id && s.status !== 'rejected').length,
+    subCount: db.subdomains.filter((s) => s.userId === u.id && s.status !== 'rejected' && s.status !== 'suspended').length,
   }));
   res.json({ items, defaultQuota: db.settings.maxPerUser });
 });
@@ -622,10 +635,12 @@ api.post('/admin/users/:id/reset-password', requireAdmin, wrap(async (req, res) 
     pwd = randomTempPassword(14);
   }
   user.passwordHash = hashPassword(pwd);
+  // 强制改密：下次用临时密码登录后，改密前所有业务接口都会被拒绝
+  user.mustChangePassword = true;
   destroyAllSessions(user.id);
   save();
-  log('info', 'admin.user.reset_password', user.email, req.user.email);
-  res.json({ ok: true, password: pwd });
+  log('info', 'admin.user.reset_password', `${user.email}（需首次登录改密）`, req.user.email);
+  res.json({ ok: true, password: pwd, mustChangePassword: true });
 }));
 
 api.get('/admin/settings', requireAdmin, (req, res) => {
@@ -800,12 +815,12 @@ api.get('/admin/export/all.json', requireAdmin, (req, res) => {
     users: db.users.map((u) => ({
       ...publicUser(u),
       quota: u.quota || null,
-      subCount: db.subdomains.filter((s) => s.userId === u.id && s.status !== 'rejected').length,
+      subCount: db.subdomains.filter((s) => s.userId === u.id && s.status !== 'rejected' && s.status !== 'suspended').length,
     })),
     subdomains: db.subdomains.map((s) => ({ ...publicSub(s), records: ensureRecords(s) })),
     reports: db.reports,
     orphans: db.orphans || [],
-    logs: db.logs.slice(0, 5000),
+    logs: db.logs.slice(0, config.logLimit),
   });
 });
 

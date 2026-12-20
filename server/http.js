@@ -168,7 +168,7 @@ export function createRouter() {
       const status = err.status || 500;
       if (status >= 500) console.error('[http]', err);
       if (res.writableEnded) return;
-      res.status(status).json({ error: err.message || '服务器内部错误' });
+      res.status(status).json({ error: err.message || '服务器内部错误', ...(err.code ? { code: err.code } : {}) });
     }
   }
 

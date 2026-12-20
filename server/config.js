@@ -73,7 +73,8 @@ const providerCredentials = {
 };
 
 export const config = {
-  host: (process.env.HOST || '0.0.0.0').trim(),
+  /** 默认只监听本机回环：公网直连需显式 HOST=0.0.0.0，或由 Nginx/Caddy 反代 */
+  host: (process.env.HOST || '127.0.0.1').trim(),
   port: num(process.env.PORT, 3000),
   /** 可信反向代理层数：仅当连接来自本机回环时才采信 X-Forwarded-For（0 = 永不采信） */
   trustProxy: num(process.env.TRUST_PROXY, 1),
@@ -91,8 +92,8 @@ export const config = {
   reviewFirstSubdomain: bool(process.env.REVIEW_FIRST_SUBDOMAIN, true),
   writePerMinute: num(process.env.DNS_WRITE_PER_MINUTE, 12),
   writePerDay: num(process.env.DNS_WRITE_PER_DAY, 300),
-  logLimit: num(process.env.LOG_LIMIT, 5000),
-  logRetentionDays: num(process.env.LOG_RETENTION_DAYS, 30),
+  logLimit: num(process.env.LOG_LIMIT, 20000),
+  logRetentionDays: num(process.env.LOG_RETENTION_DAYS, 90),
   reportAutoSuspend: num(process.env.REPORT_AUTO_SUSPEND, 3),
   blockedSuffixes: String(process.env.BLOCKED_CNAME_SUFFIXES || '')
     .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),

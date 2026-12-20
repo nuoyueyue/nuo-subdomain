@@ -96,12 +96,26 @@ export function attachUser(req, _res) {
   }
 }
 
-export function requireAuth(req) {
+function mustChangePasswordError() {
+  const err = new Error('该账号使用临时密码，请先修改密码后再继续操作');
+  err.status = 403;
+  err.code = 'MUST_CHANGE_PASSWORD';
+  return err;
+}
+
+/** 已登录即可（不强制要求已改密），仅用于「改密 / 退出所有设备」这类白名单接口 */
+export function requireAuthAllowPasswordChange(req) {
   if (!req.user) {
     const err = new Error('请先登录');
     err.status = 401;
     throw err;
   }
+}
+
+export function requireAuth(req) {
+  requireAuthAllowPasswordChange(req);
+  // 管理员重置 / 临时密码：服务端强制先改密，未改密前所有业务接口都拒绝
+  if (req.user.mustChangePassword) throw mustChangePasswordError();
 }
 
 export function requireAdmin(req) {
@@ -110,6 +124,7 @@ export function requireAdmin(req) {
     err.status = 401;
     throw err;
   }
+  if (req.user.mustChangePassword) throw mustChangePasswordError();
   if (req.user.role !== 'admin') {
     const err = new Error('需要管理员权限');
     err.status = 403;

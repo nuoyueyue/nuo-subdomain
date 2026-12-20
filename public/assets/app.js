@@ -257,6 +257,11 @@ async function renderRoute() {
     go('/login');
     return;
   }
+  // 管理员重置密码 / 临时密码：未改密前强制停留在改密页（服务端同样拦截业务接口）
+  if (state.user?.mustChangePassword) {
+    renderForcePassword();
+    return;
+  }
   if (state.user && (path === '/login' || path === '/register')) {
     go('/overview');
     return;
@@ -286,6 +291,63 @@ async function renderRoute() {
       <p style="color:var(--muted);font-size:13px">${esc(err.message)}</p>
     </div></div>`;
   }
+}
+
+function renderForcePassword() {
+  const u = state.user || {};
+  view.innerHTML = `
+  <div class="auth-wrap">
+    <div class="auth-card card">
+      <div class="auth-head">
+        <h2>请修改临时密码</h2>
+        <p>该账号的密码已被管理员重置，修改后才能继续使用 SubHub。</p>
+      </div>
+      <form id="fp-form">
+        <div class="field">
+          <label class="field-label" for="fp-cur">当前临时密码</label>
+          <input class="input" id="fp-cur" type="password" autocomplete="current-password" required />
+        </div>
+        <div class="field">
+          <label class="field-label" for="fp-new">新密码（至少 8 位）</label>
+          <input class="input" id="fp-new" type="password" autocomplete="new-password" required />
+        </div>
+        <div class="field">
+          <label class="field-label" for="fp-new2">确认新密码</label>
+          <input class="input" id="fp-new2" type="password" autocomplete="new-password" required />
+        </div>
+        <div id="fp-error" style="display:none;margin-bottom:12px" class="alert alert-warn">${ic('alert', 15)}<span></span></div>
+        <button class="btn btn-primary btn-block" type="submit" id="fp-submit">修改密码并继续</button>
+      </form>
+      <div class="auth-switch" style="display:flex;justify-content:center;gap:14px;margin-top:14px">
+        <span>${esc(u.email || '')}</span>
+        <a href="#/" data-side-logout>退出登录</a>
+      </div>
+    </div>
+  </div>`;
+
+  const form = view.querySelector('#fp-form');
+  const errBox = view.querySelector('#fp-error');
+  const btn = view.querySelector('#fp-submit');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.style.display = 'none';
+    const cur = view.querySelector('#fp-cur').value;
+    const pwd = view.querySelector('#fp-new').value;
+    const pwd2 = view.querySelector('#fp-new2').value;
+    if (pwd.length < 8) { errBox.style.display = 'flex'; errBox.querySelector('span').textContent = '新密码至少 8 位'; return; }
+    if (pwd !== pwd2) { errBox.style.display = 'flex'; errBox.querySelector('span').textContent = '两次输入的新密码不一致'; return; }
+    btn.disabled = true;
+    try {
+      const r = await api('/me/profile', { method: 'PATCH', body: { currentPassword: cur, password: pwd } });
+      state.user = r.user;
+      toast('密码已修改');
+      go(state.user.role === 'admin' ? '/admin' : '/app');
+    } catch (err) {
+      errBox.style.display = 'flex';
+      errBox.querySelector('span').textContent = err.message;
+      btn.disabled = false;
+    }
+  });
 }
 
 function notFound() {
@@ -1929,23 +1991,36 @@ function bindAdminRequests() {
     });
   });
   view.querySelectorAll('[data-suspend]').forEach((b) => {
-    b.addEventListener('click', async () => {
-      const ok = await confirmDialog({
+    b.addEventListener('click', () => {
+      const sub = (state.adminSubs || []).find((x) => x.id === b.dataset.suspend);
+      openModal({
         title: '暂停解析',
-        desc: '会立即移除该子域的线上解析记录，并结案相关举报。确定继续？',
-        confirmText: '暂停解析',
-        danger: true,
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">将立即移除 <b class="mono">${esc(sub ? sub.fqdn : '该子域')}</b> 的线上解析记录，并结案相关举报。</p>
+               <div class="field"><label class="field-label">原因（可选，会展示给用户）</label>
+                 <input class="input" id="sp-reason" placeholder="例如：涉嫌钓鱼内容，等待复核" maxlength="120" /></div>
+               <div class="field"><label class="field-label">当前管理员密码</label>
+                 <input class="input" id="sp-pass" type="password" autocomplete="current-password" placeholder="危险操作需输入密码确认" /></div>`,
+        footer: `<button class="btn" data-close>取消</button><button class="btn btn-danger" id="sp-ok">确认暂停</button>`,
+        onMount(el, close) {
+          el.querySelector('#sp-ok').addEventListener('click', async (ev) => {
+            const pw = el.querySelector('#sp-pass').value;
+            if (!pw) { toast('请输入管理员密码', 'err'); return; }
+            ev.currentTarget.disabled = true;
+            try {
+              await api(`/admin/subdomains/${b.dataset.suspend}/suspend`, {
+                method: 'POST',
+                body: { reason: el.querySelector('#sp-reason').value.trim(), password: pw },
+              });
+              close();
+              toast('已暂停解析', 'ok');
+              renderRoute();
+            } catch (err) {
+              toast(err.message, 'err');
+              ev.currentTarget.disabled = false;
+            }
+          });
+        },
       });
-      if (!ok) return;
-      b.disabled = true;
-      try {
-        await api(`/admin/subdomains/${b.dataset.suspend}/suspend`, { method: 'POST', body: {} });
-        toast('已暂停解析', 'ok');
-        renderRoute();
-      } catch (err) {
-        toast(err.message, 'err');
-        b.disabled = false;
-      }
     });
   });
   view.querySelectorAll('[data-reject]').forEach((b) => {
@@ -1972,14 +2047,31 @@ function bindAdminRequests() {
     });
   });
   view.querySelectorAll('[data-del]').forEach((b) => {
-    b.addEventListener('click', async () => {
-      const ok = await confirmDialog({ title: '删除记录', desc: '会同时删除线上 DNS 记录，确定继续？', confirmText: '删除', danger: true });
-      if (!ok) return;
-      try {
-        await api(`/admin/subdomains/${b.dataset.del}`, { method: 'DELETE' });
-        toast('已删除');
-        renderRoute();
-      } catch (err) { toast(err.message, 'err'); }
+    b.addEventListener('click', () => {
+      const sub = (state.adminSubs || []).find((x) => x.id === b.dataset.del);
+      openModal({
+        title: '删除域名',
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">将删除 <b class="mono">${esc(sub ? sub.fqdn : '该域名')}</b> 并移除全部线上解析记录，不可恢复。</p>
+               <div class="field"><label class="field-label">当前管理员密码</label>
+                 <input class="input" id="ad-del-pass" type="password" autocomplete="current-password" placeholder="危险操作需输入密码确认" /></div>`,
+        footer: `<button class="btn" data-close>取消</button><button class="btn btn-danger" id="ad-del-ok">确认删除</button>`,
+        onMount(el, close) {
+          el.querySelector('#ad-del-ok').addEventListener('click', async (ev) => {
+            const pw = el.querySelector('#ad-del-pass').value;
+            if (!pw) { toast('请输入管理员密码', 'err'); return; }
+            ev.currentTarget.disabled = true;
+            try {
+              await api(`/admin/subdomains/${b.dataset.del}`, { method: 'DELETE', body: { password: pw } });
+              close();
+              toast('已删除');
+              renderRoute();
+            } catch (err) {
+              toast(err.message, 'err');
+              ev.currentTarget.disabled = false;
+            }
+          });
+        },
+      });
     });
   });
 }
@@ -2000,7 +2092,7 @@ async function adminUsersHTML(token) {
         </div></td>
         <td>${u.role === 'admin' ? '<span class="badge badge-accent">管理员</span>' : '<span class="badge badge-muted">用户</span>'}</td>
         <td><span class="mono">${u.subCount}</span>${u.quota ? `<span class="badge badge-muted" style="margin-left:6px">${u.quota}</span>` : ''}</td>
-        <td>${u.status === 'active' ? '<span class="badge badge-active"><span class="dot"></span>正常</span>' : '<span class="badge badge-rejected"><span class="dot"></span>停用</span>'}</td>
+        <td>${u.status === 'active' ? '<span class="badge badge-active"><span class="dot"></span>正常</span>' : '<span class="badge badge-rejected"><span class="dot"></span>停用</span>'}${u.mustChangePassword ? ' <span class="badge badge-pending" title="下次登录必须修改密码">需改密</span>' : ''}</td>
         <td><span style="color:var(--muted);font-size:12px">${fmtDate(u.createdAt)}</span></td>
         <td class="t-actions"><div class="row-actions">
           <button class="btn btn-sm" data-toggle="${u.id}" data-status="${u.status}" ${u.id === state.user.id ? 'disabled' : ''}>${u.status === 'active' ? '停用' : '启用'}</button>
@@ -2066,7 +2158,7 @@ function bindAdminUsers() {
     b.addEventListener('click', () => {
       openModal({
         title: '重置用户密码',
-        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">将为 <b>${esc(b.dataset.email)}</b> 生成新的随机密码，并退出其所有已登录设备。</p>
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">将为 <b>${esc(b.dataset.email)}</b> 生成新的随机密码，退出其所有已登录设备；该用户下次登录后必须先修改密码才能继续使用。</p>
                <div id="rp-out" style="margin-top:12px"></div>`,
         footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="rp-ok">生成并重置</button>`,
         onMount(el, close) {
@@ -2075,7 +2167,7 @@ function bindAdminUsers() {
             btn.disabled = true;
             try {
               const r = await api(`/admin/users/${b.dataset.reset}/reset-password`, { method: 'POST', body: {} });
-              el.querySelector('#rp-out').innerHTML = `<div class="alert alert-warn" style="margin:0">${ic('alert', 15)}<span>新密码：<b class="mono" style="user-select:all">${esc(r.password)}</b><br>请复制后通过安全渠道告知用户</span></div>`;
+              el.querySelector('#rp-out').innerHTML = `<div class="alert alert-warn" style="margin:0">${ic('alert', 15)}<span>临时密码：<b class="mono" style="user-select:all">${esc(r.password)}</b><br>请复制后通过安全渠道告知用户；对方首次登录时必须立即修改密码</span></div>`;
               btn.hidden = true;
             } catch (err) {
               toast(err.message, 'err');

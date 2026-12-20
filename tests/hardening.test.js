@@ -18,6 +18,7 @@ const { isPublicIp, getClientIp, defaultTargetProblem } = await import('../serve
 const { passwordProblem } = await import('../server/password-policy.js');
 const { createWindowLimiter, createTtlCache } = await import('../server/limits.js');
 const { config } = await import('../server/config.js');
+const auth = await import('../server/auth.js');
 
 store.db.settings.zones = [{ domain: 'example.com', enabled: true, defaultTarget: '1.2.3.4', note: '' }];
 store.db.settings.autoApprove = true;
@@ -276,4 +277,50 @@ test('暂停解析会清掉待复核标记；已驳回域名不会被标记', as
   const rejected = { id: 'sub_rej', status: 'rejected' };
   assert.equal(domains.flagSubdomain(rejected, { sources: 9, reasons: ['其他'] }), false);
   assert.equal(rejected.flagged, undefined);
+});
+
+test('配置默认值：默认仅监听本机回环，日志留存提升到 20000 条 / 90 天', () => {
+  if (!process.env.HOST) assert.equal(config.host, '127.0.0.1');
+  assert.equal(config.logLimit, 20000);
+  assert.equal(config.logRetentionDays, 90);
+});
+
+test('临时密码强制改密：mustChangePassword 拦截业务接口，宽松鉴权只放行改密/登出', () => {
+  const u = { id: 'usr_temp', email: 'temp@example.com', role: 'user', status: 'active', mustChangePassword: true };
+  assert.throws(() => auth.requireAuth({ user: u }), (e) => e.status === 403 && e.code === 'MUST_CHANGE_PASSWORD');
+  assert.throws(() => auth.requireAdmin({ user: { ...u, role: 'admin' } }), (e) => e.status === 403 && e.code === 'MUST_CHANGE_PASSWORD');
+  assert.doesNotThrow(() => auth.requireAuthAllowPasswordChange({ user: u }));
+  u.mustChangePassword = false;
+  assert.doesNotThrow(() => auth.requireAuth({ user: u }));
+  // 未登录仍然 401
+  assert.throws(() => auth.requireAuthAllowPasswordChange({}), (e) => e.status === 401);
+  // publicUser 暴露标记供前端强制跳转改密页
+  const pub = store.publicUser(u);
+  assert.equal(pub.mustChangePassword, false);
+  assert.equal(store.publicUser({ ...u, mustChangePassword: true }).mustChangePassword, true);
+});
+
+test('额度口径：暂停（suspended）的域名不占配额，可继续申请新子域', async () => {
+  const prevReview = store.db.settings.reviewFirstSubdomain;
+  const prevMax = store.db.settings.maxPerUser;
+  store.db.settings.reviewFirstSubdomain = false;
+  store.db.settings.maxPerUser = 1;
+  store.save();
+  const u = { id: 'usr_quota_s', email: 'quota-s@example.com', name: 'QS', role: 'user', status: 'active' };
+  store.db.users.push(u);
+  store.save();
+  const first = await domains.createSubdomain(u, { zone: 'example.com', label: 'quotas', type: 'A', target: '1.2.3.4', ttl: 600 });
+  assert.equal(first.status, 'active');
+  await domains.suspendSubdomain(first, '管理员暂停测试', 'admin');
+  assert.equal(first.status, 'suspended');
+  const second = await domains.createSubdomain(u, { zone: 'example.com', label: 'quotas2', type: 'A', target: '1.2.3.4', ttl: 600 });
+  assert.equal(second.status, 'active');
+  // 暂停的不计入额度、但也不允许被当成新申请占用同前缀
+  await assert.rejects(
+    () => domains.createSubdomain(u, { zone: 'example.com', label: 'quotas3', type: 'A', target: '1.2.3.4', ttl: 600 }),
+    /最多可持有 1 个子域/,
+  );
+  store.db.settings.reviewFirstSubdomain = prevReview;
+  store.db.settings.maxPerUser = prevMax;
+  store.save();
 });

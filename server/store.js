@@ -192,9 +192,15 @@ export function initStore() {
 /** 多实例同步：其他进程写入后（PRAGMA data_version 变化）重新加载内存视图 */
 export function syncFromDb() {
   if (!sqlite) return false;
-  const version = readDataVersion();
+  let version = readDataVersion();
   if (lastDataVersion === null) lastDataVersion = version;
   if (version === lastDataVersion) return false;
+  // 其他实例有新写入：先把本地还没落盘的日志写掉，再重载，避免被覆盖丢失
+  if (pendingLogFlush) {
+    flushLogs();
+    version = readDataVersion();
+    if (version === lastDataVersion) return false;
+  }
   lastDataVersion = version;
   try {
     const next = applyMigrations(loadAll());
@@ -207,11 +213,43 @@ export function syncFromDb() {
   }
 }
 
-/** 写穿：按行 diff 后只 upsert / delete 发生变化的记录（事务） */
-export function saveNow() {
+/* ---------------- 日志批量落盘 ----------------
+ * log() 只改内存并调度一次延迟提交（默认 1 秒），把短时间内的多条日志合并成一次事务；
+ * 业务 save() 会顺带把它们写掉；进程退出 / closeStore / 跨进程同步前也会 flush。
+ */
+let logFlushTimer = null;
+let pendingLogFlush = false;
+
+/** 调度日志批量落盘（多次调用只挂一个定时器） */
+export function scheduleLogFlush(delay = 1000) {
   if (!sqlite) return;
+  pendingLogFlush = true;
+  if (logFlushTimer) return;
+  logFlushTimer = setTimeout(() => {
+    logFlushTimer = null;
+    if (pendingLogFlush) flushLogs();
+  }, Math.max(0, delay));
+  if (typeof logFlushTimer.unref === 'function') logFlushTimer.unref();
+}
+
+/** 立即提交待落盘日志（只写 logs 表） */
+export function flushLogs() {
+  if (!sqlite || !pendingLogFlush) return false;
+  if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
+  pendingLogFlush = false;
+  saveNow({ logsOnly: true });
+  return true;
+}
+
+/**
+ * 写穿：按行 diff 后只 upsert / delete 发生变化的记录（事务）。
+ * logsOnly=true 时只提交日志表（日志批量落盘用，避免高频日志每条都 diff 全库）。
+ */
+export function saveNow(opts = {}) {
+  if (!sqlite) return;
+  const logsOnly = Boolean(opts.logsOnly);
   try {
-    const cur = {
+    const cur = logsOnly ? { logs: mapOf(db.logs, (l) => l.id) } : {
       users: mapOf(db.users, (u) => u.id),
       sessions: mapOf(db.sessions, (s) => s.tokenHash || s.token || ''),
       subdomains: mapOf(db.subdomains, (s) => s.id),
@@ -238,31 +276,40 @@ export function saveNow() {
 
     sqlite.exec('BEGIN IMMEDIATE');
     try {
-      syncTable(cur.users, persisted.users, upsertUser, delUser);
-      syncTable(cur.sessions, persisted.sessions, upsertSession, delSession);
-      syncTable(cur.subdomains, persisted.subdomains, upsertSub, delSub);
-      syncTable(cur.reports, persisted.reports, upsertRep, delRep, { reverse: true });
+      if (!logsOnly) {
+        syncTable(cur.users, persisted.users, upsertUser, delUser);
+        syncTable(cur.sessions, persisted.sessions, upsertSession, delSession);
+        syncTable(cur.subdomains, persisted.subdomains, upsertSub, delSub);
+        syncTable(cur.reports, persisted.reports, upsertRep, delRep, { reverse: true });
+      }
       // logs 数组是最新在前：倒序插入新行，让最新日志拿到最大 rowid
       syncLogs(cur.logs, persisted.logs, upsertLog, delLog);
-      syncTable(cur.orphans, persisted.orphans, upsertOrphan, delOrphan, { reverse: true });
+      if (!logsOnly) {
+        syncTable(cur.orphans, persisted.orphans, upsertOrphan, delOrphan, { reverse: true });
 
-      if (cur.settings !== persisted.settings) upsertKv.run('settings', cur.settings);
-      if (cur.mockRecords !== persisted.mockRecords) upsertKv.run('mockRecords', cur.mockRecords);
-      upsertKv.run('meta', JSON.stringify(db.meta || {}));
+        if (cur.settings !== persisted.settings) upsertKv.run('settings', cur.settings);
+        if (cur.mockRecords !== persisted.mockRecords) upsertKv.run('mockRecords', cur.mockRecords);
+        upsertKv.run('meta', JSON.stringify(db.meta || {}));
+      }
       sqlite.exec('COMMIT');
     } catch (err) {
       sqlite.exec('ROLLBACK');
       throw err;
     }
 
-    persisted.users = cur.users;
-    persisted.sessions = cur.sessions;
-    persisted.subdomains = cur.subdomains;
-    persisted.reports = cur.reports;
+    if (!logsOnly) {
+      persisted.users = cur.users;
+      persisted.sessions = cur.sessions;
+      persisted.subdomains = cur.subdomains;
+      persisted.reports = cur.reports;
+      persisted.orphans = cur.orphans;
+      persisted.settings = cur.settings;
+      persisted.mockRecords = cur.mockRecords;
+    }
     persisted.logs = cur.logs;
-    persisted.orphans = cur.orphans;
-    persisted.settings = cur.settings;
-    persisted.mockRecords = cur.mockRecords;
+    // 全量提交也顺带把待落盘日志写掉了，清掉调度标记
+    pendingLogFlush = false;
+    if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
     lastDataVersion = readDataVersion();
   } catch (err) {
     console.error('[store] 写入失败：', err.message);
@@ -299,6 +346,7 @@ export function save() {
 
 export function closeStore() {
   if (!sqlite) return;
+  if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
   saveNow();
   try { sqlite.close(); } catch { /* ignore */ }
   sqlite = null;
@@ -333,7 +381,7 @@ export function log(level, action, detail = '', actor = 'system') {
   });
   pruneOldLogs();
   if (db.logs.length > config.logLimit) db.logs.length = config.logLimit;
-  save();
+  scheduleLogFlush();
 }
 
 /** 序列化给前端的用户对象（去掉密码哈希） */
@@ -347,6 +395,7 @@ export function publicUser(u) {
     level: u.level || 'free',
     role: u.role,
     status: u.status,
+    mustChangePassword: Boolean(u.mustChangePassword),
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt || null,
   };

@@ -389,7 +389,8 @@ export function validateRequest({ zone, label, type, target, ttl, ignoreId = nul
 export async function createSubdomain(user, input) {
   const v = validateRequest(input);
   const zone = findZone(v.zone);
-  const mine = db.subdomains.filter((s) => s.userId === user.id && s.status !== 'rejected');
+  // 额度口径：已驳回与已暂停（管理员处置中）不占用额度
+  const mine = db.subdomains.filter((s) => s.userId === user.id && s.status !== 'rejected' && s.status !== 'suspended');
   const quota = Number.isFinite(Number(user.quota)) && Number(user.quota) > 0
     ? Number(user.quota)
     : db.settings.maxPerUser;

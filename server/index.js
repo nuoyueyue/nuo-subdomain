@@ -85,9 +85,12 @@ server.listen(config.port, config.host, () => {
   console.log('');
   console.log(`  ${config.siteName}`);
   console.log('  ─────────────────────────────────────────');
-  console.log(`  监听地址   http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}  (bind ${config.host})`);
+  const wildcard = config.host === '0.0.0.0' || config.host === '::';
+  const localHost = config.host === '::1' ? '[::1]' : config.host;
+  console.log(`  监听地址   http://${wildcard ? '127.0.0.1' : localHost}:${config.port}  (bind ${config.host})`);
   if (needsSetup()) {
-    console.log(`  安装向导   尚未初始化，请用浏览器打开  http://<服务器IP>:${config.port}/install`);
+    console.log(`  安装向导   尚未初始化，请用浏览器打开  http://${wildcard ? '<服务器IP>' : localHost}:${config.port}/install`);
+    if (!wildcard) console.log('             默认仅监听本机：公网请用 Nginx 反代到该地址，或以 HOST=0.0.0.0 启动后直连 IP');
     if (setupToken) {
       console.log(`  安装令牌   ${setupToken}`);
       console.log('             （填写在向导最后一步；也可在 data/setup.token 查看，安装完成后自动失效）');

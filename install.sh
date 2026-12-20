@@ -3,8 +3,9 @@
 #  SubHub · 环境安装脚本（非交互）
 #
 #  用法：
-#    sudo bash install.sh              # 默认监听 3000 端口
-#    sudo PORT=8080 bash install.sh    # 自定义端口
+#    sudo bash install.sh                    # 默认监听 127.0.0.1:3000（供 Nginx 反代）
+#    sudo PORT=8080 bash install.sh          # 自定义端口
+#    sudo BIND_HOST=0.0.0.0 bash install.sh  # 直接公网 IP:端口 访问（不经过反代）
 #
 #  它只负责「把服务跑起来」：
 #    - 没有 Node 22+ 时自动装 Node 22 到 /opt/node（SQLite 存储依赖 node:sqlite）
@@ -23,6 +24,8 @@ set -uo pipefail
 APP_DIR="${APP_DIR:-/opt/subhub}"
 SVC="subhub"
 PORT="${PORT:-3000}"
+# 默认只绑定回环地址；公网直连需显式 BIND_HOST=0.0.0.0（不要用 HOST，部分 shell 会把它设成主机名）
+BIND_HOST="${BIND_HOST:-127.0.0.1}"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; C=$'\033[36m'; B=$'\033[1m'; D=$'\033[2m'; N=$'\033[0m'
@@ -35,6 +38,7 @@ hr()   { printf '  %s───────────────────�
 [ "$(id -u)" = "0" ] || die "需要 root 权限，请执行：sudo bash $0"
 [ -f "$SRC_DIR/server/index.js" ] || die "请在项目根目录执行本脚本（找不到 server/index.js）"
 [[ "$PORT" =~ ^[0-9]{2,5}$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "PORT 应为 1-65535 的数字"
+[[ "$BIND_HOST" =~ ^[0-9a-fA-F:.]+$ ]] || die "BIND_HOST 应为 IPv4 / IPv6 地址，例如 127.0.0.1 或 0.0.0.0"
 
 printf '\n'
 hr
@@ -112,7 +116,7 @@ if [ "${NO_SYSTEMD:-0}" = "1" ] || [ ! -d /run/systemd/system ] || ! command -v 
 fi
 if [ "$SYSTEMD" = "0" ]; then
   warn "未检测到 systemd（或 NO_SYSTEMD=1），跳过服务注册"
-  say "手动启动：${B}cd ${APP_DIR} && PORT=${PORT} ${NODE_BIN} server/index.js${N}"
+  say "手动启动：${B}cd ${APP_DIR} && HOST=${BIND_HOST} PORT=${PORT} ${NODE_BIN} server/index.js${N}"
 else
   cat > "/etc/systemd/system/${SVC}.service" <<UNITEOF
 [Unit]
@@ -126,6 +130,7 @@ Group=${SVC}
 WorkingDirectory=${APP_DIR}
 Environment=PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PORT=${PORT}
+Environment=HOST=${BIND_HOST}
 ExecStart=${NODE_BIN} server/index.js
 Restart=always
 RestartSec=3
@@ -159,7 +164,7 @@ if [ "$SYSTEMD" = "1" ]; then
     journalctl -u "$SVC" -n 25 --no-pager 2>/dev/null | sed 's/^/       /' || true
     die "启动失败（端口 ${PORT} 是否被占用？）"
   fi
-  ok "服务已监听 127.0.0.1:${PORT}"
+  ok "服务已监听 ${BIND_HOST}:${PORT}"
 else
   say "${C}4/5 等待服务就绪${N} ${D}（已跳过：未使用 systemd，请手动启动后访问 /install）${N}"
 fi
@@ -171,13 +176,23 @@ if ! [[ "$PUB_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
   PUB_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 fi
 [ -n "$PUB_IP" ] || PUB_IP="<服务器IP>"
+if [ "$BIND_HOST" = "0.0.0.0" ] || [ "$BIND_HOST" = "::" ]; then
+  ACCESS_BASE="http://${PUB_IP}:${PORT}"
+  LOOPBACK_ONLY=0
+else
+  ACCESS_BASE="http://${BIND_HOST}:${PORT}"
+  LOOPBACK_ONLY=1
+fi
 
 if [ "$EXISTING" = "1" ]; then
   printf '\n'
   hr
   ok "更新完成（配置与数据未动）"
   hr
-  say "访问地址      ${B}http://${PUB_IP}:${PORT}${N}"
+  say "访问地址      ${B}${ACCESS_BASE}${N}"
+  if [ "$LOOPBACK_ONLY" = "1" ]; then
+    say "${D}（默认只监听本机回环：请用 Nginx 反代到 ${ACCESS_BASE}，或以 sudo BIND_HOST=0.0.0.0 bash install.sh 允许公网 IP 直连）${N}"
+  fi
   say "服务管理      systemctl status ${SVC} ｜ journalctl -u ${SVC} -f"
   hr
   printf '\n'
@@ -192,7 +207,10 @@ ok "环境已就绪，最后一步在浏览器里完成"
 hr
 say "请用浏览器打开下面这个地址，按向导填写站点信息："
 printf '\n'
-say "    ${B}${C}http://${PUB_IP}:${PORT}/install${N}"
+say "    ${B}${C}${ACCESS_BASE}/install${N}"
+if [ "$LOOPBACK_ONLY" = "1" ]; then
+  say "${D}（服务默认只监听本机 ${BIND_HOST}:${PORT}，不会直接暴露到公网）${N}"
+fi
 printf '\n'
 if [ -n "$SETUP_TOKEN" ]; then
   say "安装令牌（向导最后一步需要填写）："
@@ -201,9 +219,13 @@ else
   say "安装令牌：${B}cat ${APP_DIR}/data/setup.token${N}（服务启动后生成）"
 fi
 printf '\n'
-say "如果这台机器已经用 Nginx 把域名反代到 127.0.0.1:${PORT}，"
-say "也可以直接访问：${B}https://你的面板域名/install${N}"
-say "（Nginx 反代目标请指向 ${B}http://127.0.0.1:${PORT}${N}）"
+if [ "$LOOPBACK_ONLY" = "1" ]; then
+  say "两种访问方式任选："
+  say "  1) 用 Nginx / Caddy 把面板域名反代到 ${B}${ACCESS_BASE}${N}，再打开 ${B}https://你的面板域名/install${N}"
+  say "  2) 或重新执行 ${B}sudo BIND_HOST=0.0.0.0 bash install.sh${N}，再打开 ${B}http://${PUB_IP}:${PORT}/install${N}（注意暴露公网端口的安全风险）"
+else
+  say "Nginx 反代目标请指向 ${B}http://127.0.0.1:${PORT}${N}；也可直接访问 ${B}${ACCESS_BASE}/install${N}"
+fi
 printf '\n'
 say "${D}向导里会填：站点名称、根域名、默认指向 IP、管理员账号、DNS 平台凭证（可跳过）、安装令牌。${N}"
 say "${D}提交后自动生成 .env、加密写入凭证并建好管理员，无需再敲任何命令。${N}"

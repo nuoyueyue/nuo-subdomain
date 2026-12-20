@@ -59,6 +59,18 @@ test('设置持久化：写回后重新加载保持一致', () => {
   assert.equal(store.publicSettings().maxPerUser, 7);
 });
 
+test('日志批量落盘：log 只调度不立即提交，flushLogs 合并写入并可重复调用', () => {
+  store.flushLogs(); // 清空之前测试可能遗留的 pending
+  store.log('info', 'batch.one', '1');
+  store.log('info', 'batch.two', '2');
+  assert.equal(store.flushLogs(), true);
+  assert.equal(store.flushLogs(), false);
+  store.closeStore();
+  store.initStore();
+  assert.equal(store.db.logs[0].action, 'batch.two');
+  assert.equal(store.db.logs[1].action, 'batch.one');
+});
+
 test('日志：写入后按最新在前排序并落库', () => {
   const before = store.db.logs.length;
   store.log('info', 'test.one', 'first');

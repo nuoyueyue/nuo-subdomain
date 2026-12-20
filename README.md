@@ -29,8 +29,9 @@
 **第 1 步** 把仓库放到服务器（`git clone` 或上传 zip 解压），进入项目目录执行：
 
 ```bash
-sudo bash install.sh              # 默认监听 3000 端口
+sudo bash install.sh                    # 默认仅监听本机 127.0.0.1:3000（供 Nginx 反代）
 # 想换端口：sudo PORT=8080 bash install.sh
+# 不用反代、直接公网 IP:端口 访问：sudo BIND_HOST=0.0.0.0 bash install.sh
 ```
 
 脚本**不会再在终端里问任何问题**，只做环境准备：
@@ -51,14 +52,15 @@ sudo bash install.sh              # 默认监听 3000 端口
   ──────────────────────────────────────────
   请用浏览器打开下面这个地址，按向导填写站点信息：
 
-      http://服务器IP:3000/install
+      http://127.0.0.1:3000/install
+  （服务默认只监听本机 127.0.0.1:3000，不会直接暴露到公网）
 
   安装令牌（向导最后一步需要填写）：
       xxxxxxxxxxxxxxxx
   ──────────────────────────────────────────
 ```
 
-**第 2 步** 用浏览器打开 `http://服务器IP:3000/install`（如果已经配好 Nginx 反向代理，也可以直接访问 `https://你的域名/install`），会看到五步安装向导：
+**第 2 步** 默认监听 `127.0.0.1:3000`，安装向导有两种打开方式：用 Nginx 把面板域名反代到 `http://127.0.0.1:3000` 后访问 `https://你的域名/install`；或者安装时用 `sudo BIND_HOST=0.0.0.0 bash install.sh` 允许公网 IP 直连后打开 `http://服务器IP:3000/install`。打开后会看到五步安装向导：
 
 ![安装向导](docs/install.png)
 
@@ -103,8 +105,8 @@ sudo bash install.sh
 ```
 
 - 国内服务器访问 GitHub 较慢时，可以先把仓库 zip 下载到本地，用宝塔面板或 `scp` 上传到服务器，解压后进入目录执行 `sudo bash install.sh`。
-- 脚本最后会打印 `http://服务器IP:3000/install`，用浏览器打开完成五步向导即可。
-- 记得在云服务器安全组 / 防火墙放行 `3000` 端口（如果后续配 Nginx 反代，则放行 80/443）。
+- 脚本最后会打印安装地址：默认只监听本机 `http://127.0.0.1:3000/install`（不会暴露公网）——推荐用 Nginx 反代到面板域名后访问；想直接公网 IP:端口 访问则执行 `sudo BIND_HOST=0.0.0.0 bash install.sh`，再打开 `http://服务器IP:3000/install`。
+- 用 Nginx 反代只需放行 80/443；直接 IP 直连才需要放行 `3000` 端口（并建议限制来源 IP）。
 
 **如何确认部署成功**
 
@@ -135,7 +137,7 @@ cd /opt/subhub-test && sudo -u subhub PORT=3001 /opt/node/bin/node server/index.
 node --test          # 需要 Node >= 22，零额外依赖
 ```
 
-共 53 个用例，覆盖：前缀 / 记录值 / CNAME / TTL 校验，内网地址拦截，配额与去重，首域审核，用户单独额度，记录增删改与对账（含反向差集清理），删除失败孤儿队列与重试，举报待复核标记与解除，凭证 AES-256-GCM 加解密与旧格式兼容，SQLite 存储与旧 `db.json` 迁移，密码策略、哈希与登录限流，限流器容量淘汰，客户端 IP 解析，DNS 平台元数据、默认指向 IP 公网校验等。
+共 57 个用例，覆盖：前缀 / 记录值 / CNAME / TTL 校验，内网地址拦截，配额与去重，首域审核，用户单独额度，记录增删改与对账（含反向差集清理），删除失败孤儿队列与重试，举报待复核标记与解除，临时密码强制改密、暂停不占配额、默认本机监听与日志批量落盘，凭证 AES-256-GCM 加解密与旧格式兼容，SQLite 存储与旧 `db.json` 迁移，密码策略、哈希与登录限流，限流器容量淘汰，客户端 IP 解析，DNS 平台元数据、默认指向 IP 公网校验等。
 
 ### 1.7 数据存储与多实例
 
@@ -156,10 +158,11 @@ node --test          # 需要 Node >= 22，零额外依赖
 - **双向对账**：除补写缺失记录外，还会列出线上多出来、非平台创建的记录；开启「自动删除非平台记录」后对账时清理（默认关闭）。
 - **举报待复核（不中断解析）**：24 小时内同一本站域名被 ≥3 个**不同来源 IP** 举报，或出现 ≥3 种**不同举报类型**时，自动标记「待复核」并在用户端显示黄条，解析暂不中断（`REPORT_AUTO_SUSPEND` 可调 / 0 关闭）。管理端「域名审核 → 待复核」可一键 **核实无问题**（解除标记并批量忽略该域名待处理举报）或 **暂停解析**。计数口径：同一来源 IP + 同一域名 + 同一类型 24 小时内只计一次（来源以匿名哈希记录，不存明文 IP）；不同 IP 分别计数，不同类型分别计数，因此上限为「来源数 × 类型数」。
 - **紧急暂停**：后台「站点设置」可一键暂停全部新申请与解析写入，用于滥用应急处置。
-- **会话与密码**：停用账号 / 重置密码自动踢掉该用户全部会话；支持「退出所有设备」；改密后只保留当前会话；拒绝常见弱密码；管理员重置用户密码无需邮件服务（生成随机临时密码）。
-- **危险操作二次确认**：切换 DNS 平台、增加或删除根域名需要输入当前管理员密码。
+- **会话与密码**：停用账号 / 重置密码自动踢掉该用户全部会话；支持「退出所有设备」；改密后只保留当前会话；拒绝常见弱密码；管理员重置用户密码无需邮件服务（生成随机临时密码）。**强制改密**：被重置密码的账号（`mustChangePassword`）下次登录后会停在改密页，服务端同时拒绝改密前的所有业务接口（如申请子域），改密成功后才恢复。
+- **配额口径**：已暂停（`suspended`，管理员处置中）与已驳回的子域**不占用**用户额度，用户可继续申请新子域。
+- **危险操作二次确认**：切换 DNS 平台、增加或删除根域名，以及管理员**暂停解析**、**删除用户域名**，都需要输入当前管理员密码。
 - **响应头与静态文件**：内置 CSP、HSTS（仅在 HTTPS 上下文下发：直连 TLS、反代传 `X-Forwarded-Proto: https` 或 `PUBLIC_URL` 为 https；按 RFC 6797，HTTP 响应中的 HSTS 会被浏览器忽略）、`Permissions-Policy`、`X-Content-Type-Options`；静态服务显式拒绝点文件与越界路径；写请求校验 `Origin` / `Sec-Fetch-Site`。
-- **可观测与备份**：日志保留 5000 条 / 30 天（可配）；后台支持一键导出全部数据 JSON 与域名 CSV；`APP_MASTER_KEY` 支持写成 `file:/run/secrets/xxx` 与密文分开存放。
+- **可观测与备份**：日志保留 **20000 条 / 90 天**（`LOG_LIMIT` / `LOG_RETENTION_DAYS` 可配）；`log()` 写入内存后按 1 秒合并批量落盘（`scheduleLogFlush`，只提交 logs 表，退出 / 关闭库 / 跨实例同步前自动 flush），不再每条日志都 diff 全库；后台支持一键导出全部数据 JSON 与域名 CSV；`APP_MASTER_KEY` 支持写成 `file:/run/secrets/xxx` 与密文分开存放。
 
 ---
 
@@ -244,12 +247,12 @@ data/secrets.enc      密文：salt / iv / tag / ciphertext，每份独立随机
 
 - 概览：用户数、已分发、生效中、待审核、失败数、状态分布、最近日志
 - 域名审核：按状态筛选，通过 / 驳回（可填理由）/ 重试失败记录 / 删除
-- 用户：停用启用（同步踢掉会话）、升降管理员、**单独调整额度**、**重置密码**（生成随机临时密码）
+- 用户：停用启用（同步踢掉会话）、升降管理员、**单独调整额度**、**重置密码**（生成随机临时密码，并标记「需改密」；对方下次登录强制改密后才能继续操作）
 - 站点设置：站点名、标语、开放注册、自动通过、新账号首域审核、紧急暂停、单用户上限、风险提示、保留前缀、根域名列表、自动清理非平台记录、**DNS 平台切换与凭证管理**（需管理员密码确认）
 - **对账 DNS**：补写缺失记录、纠正状态、列出线上非平台记录（可自动清理）、重试待清理的删除失败记录
 - **举报处理**：多次举报自动标记待复核（不自动中断解析）；管理端可核实无问题解除标记并批量忽略该域名的待处理举报，或暂停解析；也可按单条举报处理 / 忽略 / 重新打开
 - **数据导出**：全部数据 JSON（`/api/admin/export/all.json`）与域名列表 CSV（`/api/admin/export/subdomains.csv`）
-- 操作日志（保留 5000 条 / 30 天，可按 `LOG_LIMIT` / `LOG_RETENTION_DAYS` 调整）
+- 操作日志（默认保留 20000 条 / 90 天，可按 `LOG_LIMIT` / `LOG_RETENTION_DAYS` 调整；按 1 秒合并批量落盘）
 
 ### 内置校验
 
@@ -297,7 +300,7 @@ subhub/
 │   ├── index.html
 │   ├── install.html   网页安装向导页面
 │   └── assets/{style.css, app.js, boot.js, install.css, install.js}
-├── tests/             单元测试（node:test，53 个用例：validation / store / secrets / auth-dns / domain-flow / hardening）
+├── tests/             单元测试（node:test，57 个用例：validation / store / secrets / auth-dns / domain-flow / hardening）
 ├── docs/              README 截图
 ├── data/subhub.sqlite 运行时生成（SQLite），删掉即重置
 ├── data/install.json  安装完成标记（删掉它 + subhub.sqlite 可重新走安装向导）
@@ -365,6 +368,8 @@ EnvironmentFile=-/opt/subhub/.env
 WantedBy=multi-user.target
 ```
 
+> 服务默认只监听 `127.0.0.1:3000`（`HOST` 默认 `127.0.0.1`），由 Nginx 反代对外提供访问；如果不用反代、要直接公网 `IP:3000` 访问，请在 `.env` 或 unit 里显式设置 `HOST=0.0.0.0`，并自行承担端口暴露风险。
+
 ### 6.2 Nginx 反代
 
 ```nginx
@@ -431,7 +436,7 @@ Spaceship 不同版本对 CNAME 字段名有差异，默认用 `cname`；若接�
 终端启动日志里的「安装令牌」一行，或服务器上执行 `cat /opt/subhub/data/setup.token`（`install.sh` 结束时也会打印）。令牌一次性使用，安装完成后文件会自动删除。
 
 **Q：忘记密码怎么办？**
-本站不依赖邮件服务：由管理员在「后台 → 用户」点「重置密码」，系统生成随机临时密码（只显示一次）；用户登录后可在「账户」里修改。管理员自己忘记密码时，在服务器上删除 `data/subhub.sqlite` 中的管理员并重新走安装向导，或手动用 `node server/secrets-cli.js` 之外的方式无法直接改——建议提前保留第二个管理员账号。
+本站不依赖邮件服务：由管理员在「后台 → 用户」点「重置密码」，系统生成随机临时密码（只显示一次）；用户用临时密码登录后会被强制进入改密页，改密前无法进行任何业务操作。管理员自己忘记密码时，在服务器上删除 `data/subhub.sqlite` 中的管理员并重新走安装向导，或手动用 `node server/secrets-cli.js` 之外的方式无法直接改——建议提前保留第二个管理员账号。
 
 **Q：为什么上传的 A 记录填 `127.0.0.1` 被拒绝？**
 内置防内网探测：`A / AAAA` 不允许指向内网、回环、链路本地与保留地址。如确有内部测试需求，可在数据库设置项 `allowPrivateIps` 自行承担风险开启。
@@ -443,7 +448,7 @@ Spaceship 不同版本对 CNAME 字段名有差异，默认用 `cname`；若接�
 在 `.env` 设置 `REGISTER_INVITE_CODE=你的邀请码` 后重启，注册表单会要求填写邀请码。
 
 **Q：日志和备份怎么管理？**
-日志默认保留最近 5000 条、30 天（`LOG_LIMIT` / `LOG_RETENTION_DAYS`）；后台概览可一键导出全部数据 JSON，域名审核页可导出 CSV，建议定期把 `data/` 目录打包备份（含 `subhub.sqlite` 与 `secrets.enc`，主密钥需一并妥善保管）。
+日志默认保留最近 20000 条、90 天（`LOG_LIMIT` / `LOG_RETENTION_DAYS`），写入时内存缓冲 1 秒合并批量落库；后台概览可一键导出全部数据 JSON，域名审核页可导出 CSV，建议定期把 `data/` 目录打包备份（含 `subhub.sqlite` 与 `secrets.enc`，主密钥需一并妥善保管）。
 
 ---
 
@@ -497,8 +502,9 @@ Browser (vanilla JS SPA)  ──►  Node server  ──►  Spaceship / Cloudfl
 **Step 1** Put the repository on your server (`git clone` or upload the zip and extract it), then enter the project directory and run:
 
 ```bash
-sudo bash install.sh              # listens on port 3000 by default
+sudo bash install.sh                    # binds 127.0.0.1:3000 by default (for Nginx reverse proxy)
 # custom port: sudo PORT=8080 bash install.sh
+# direct public IP:port access without a proxy: sudo BIND_HOST=0.0.0.0 bash install.sh
 ```
 
 The script **asks no questions in the terminal**. It only prepares the environment:
@@ -519,14 +525,15 @@ When finished it prints:
   ──────────────────────────────────────────
   请用浏览器打开下面这个地址，按向导填写站点信息：
 
-      http://SERVER_IP:3000/install
+      http://127.0.0.1:3000/install
+  （服务默认只监听本机 127.0.0.1:3000，不会直接暴露到公网）
 
   安装令牌（向导最后一步需要填写）：
       xxxxxxxxxxxxxxxx
   ──────────────────────────────────────────
 ```
 
-**Step 2** Open `http://SERVER_IP:3000/install` in a browser (or `https://your-domain/install` if Nginx reverse proxy is already configured). You will see a five-step setup wizard:
+**Step 2** The server binds `127.0.0.1:3000` by default, so open the wizard either through Nginx (reverse-proxy your panel domain to `http://127.0.0.1:3000` and visit `https://your-domain/install`) or install with `sudo BIND_HOST=0.0.0.0 bash install.sh` to allow direct `http://SERVER_IP:3000/install` access. You will see a five-step setup wizard:
 
 ![Setup wizard](docs/install.png)
 
@@ -571,8 +578,8 @@ sudo bash install.sh
 ```
 
 - If GitHub is slow from your server, download the repository zip locally, upload it with Baota (BT panel) or `scp`, extract it, then run `sudo bash install.sh` inside the directory.
-- The script prints `http://SERVER_IP:3000/install` at the end; open it in a browser and finish the five-step wizard.
-- Remember to open port `3000` in your cloud security group / firewall (or 80/443 if you put Nginx in front).
+- The script prints the setup URL: by default it only listens on loopback `http://127.0.0.1:3000/install` (not exposed publicly) — put Nginx in front for the panel domain, or run `sudo BIND_HOST=0.0.0.0 bash install.sh` if you really want direct `http://SERVER_IP:3000/install` access.
+- With Nginx you only need ports 80/443 open; direct access needs port `3000` in your cloud security group / firewall (restrict source IPs if possible).
 
 **Verify the deployment**
 
@@ -603,7 +610,7 @@ Open `http://SERVER_IP:3001/install` in a browser (open port 3001 in the securit
 node --test          # requires Node >= 22, no extra dependencies
 ```
 
-53 test cases covering prefix / record value / CNAME / TTL validation, private-address blocking, quota and duplicate checks, first-subdomain review, per-user quota overrides, record CRUD and reconciliation (including unknown-record pruning), delete-failure orphan queue and retry, report flagging/unflagging and threat counting, AES-256-GCM credential encryption and legacy format compatibility, SQLite storage and legacy `db.json` migration, password policy, hashing and login rate limiting, limiter eviction, client IP resolution, DNS provider metadata, and public-IPv4 validation for the default target IP.
+57 test cases covering prefix / record value / CNAME / TTL validation, private-address blocking, quota and duplicate checks, first-subdomain review, per-user quota overrides, record CRUD and reconciliation (including unknown-record pruning), delete-failure orphan queue and retry, report flagging/unflagging and threat counting, forced password change, quota accounting for suspended domains, loopback-by-default binding and batched log flushing, AES-256-GCM credential encryption and legacy format compatibility, SQLite storage and legacy `db.json` migration, password policy, hashing and login rate limiting, limiter eviction, client IP resolution, DNS provider metadata, and public-IPv4 validation for the default target IP.
 
 ### 1.7 Storage and multi-instance
 
@@ -624,10 +631,11 @@ node --test          # requires Node >= 22, no extra dependencies
 - **Bidirectional reconciliation**: besides backfilling missing records, reconciliation lists extra records on the provider that were not created by the platform; optional "auto-prune unknown records" (off by default) removes them during reconciliation.
 - **Abuse flagging (non-disruptive)**: when a hosted domain gets reports from ≥3 distinct source IPs, or ≥3 distinct report reasons, within 24 hours it is automatically flagged for review (yellow notice on the user side) while DNS stays online (`REPORT_AUTO_SUSPEND` tunable / 0 to disable). In Admin → Domain review → Flagged, one click on **No issue found** clears the flag and bulk-ignores all pending reports for that domain, or use **Suspend DNS**. Counting: one source IP + one domain + one reason counts once per 24 hours (sources are stored as anonymous hashes, never plaintext IPs); different IPs and different reasons count separately, so the cap is sources × reasons.
 - **Emergency pause**: Admin → Settings has a one-click switch to stop all new requests and DNS writes.
-- **Sessions & passwords**: disabling a user or resetting a password revokes all their sessions; "Sign out all devices" is available; password change keeps only the current session; common weak passwords are rejected; admins can reset user passwords without email (random temporary password).
-- **Dangerous-action confirmation**: switching DNS provider or adding/removing root domains requires the current admin password.
+- **Sessions & passwords**: disabling a user or resetting a password revokes all their sessions; "Sign out all devices" is available; password change keeps only the current session; common weak passwords are rejected; admins can reset user passwords without email (random temporary password). **Forced password change**: accounts reset by an admin (`mustChangePassword`) are held on the change-password page after login, and the server rejects every business API (e.g. requesting a subdomain) until the password is changed.
+- **Quota accounting**: suspended domains (under admin action) and rejected ones do **not** count toward the user's quota, so the user can request new subdomains.
+- **Dangerous-action confirmation**: switching DNS provider, adding/removing root domains, and an admin **suspending DNS** or **deleting a user's domain** all require the current admin password.
 - **Headers & static files**: CSP, `Permissions-Policy` and `X-Content-Type-Options` are always sent; HSTS is added only over HTTPS (direct TLS, reverse proxy sending `X-Forwarded-Proto: https`, or an https `PUBLIC_URL`; per RFC 6797 browsers ignore HSTS on plain HTTP); static serving rejects dotfiles and out-of-root paths; state-changing requests validate `Origin` / `Sec-Fetch-Site`.
-- **Observability & backup**: logs keep 5000 entries / 30 days (configurable); Admin can export all data as JSON and subdomains as CSV; `APP_MASTER_KEY` supports `file:/run/secrets/xxx` references to separate the key from the ciphertext.
+- **Observability & backup**: logs keep **20000 entries / 90 days** by default (`LOG_LIMIT` / `LOG_RETENTION_DAYS`); `log()` buffers in memory and flushes in batches about once per second (`scheduleLogFlush`, logs table only; also flushed on shutdown, close and cross-instance sync) instead of diffing the whole database per entry; Admin can export all data as JSON and subdomains as CSV; `APP_MASTER_KEY` supports `file:/run/secrets/xxx` references to separate the key from the ciphertext.
 
 ---
 
@@ -712,12 +720,12 @@ Single sign-on (SSO) has been removed entirely — no external auth service is r
 
 - Overview: users, distributed, active, pending review, failed, status distribution, recent logs
 - Domain review: filter by status (incl. **flagged for review**), approve / reject (with reason) / retry failed records / clear flag ("No issue found") / suspend / delete
-- Users: disable/enable (revokes sessions), promote/demote admin, **per-user quota override**, **reset password** (random temporary password)
+- Users: disable/enable (revokes sessions), promote/demote admin, **per-user quota override**, **reset password** (random temporary password, marks the account "must change password"; the user must change it on next login before doing anything else)
 - Site settings: site name, tagline, open registration, auto-approve, first-subdomain review, emergency pause, per-user limit, risk notice, reserved prefixes, root domains, auto-prune unknown records, **DNS provider switching and credential management** (admin password required)
 - **Reconcile DNS**: backfill missing records, correct status, list unknown records on the provider (optionally prune), and retry orphaned deletions
 - **Reports**: repeated reports flag the domain for review without interrupting DNS; admins can clear the flag and bulk-ignore that domain's pending reports, suspend records, or handle / ignore / reopen individual reports
 - **Export**: full data JSON (`/api/admin/export/all.json`) and subdomains CSV (`/api/admin/export/subdomains.csv`)
-- Activity logs (5000 entries / 30 days by default; tune with `LOG_LIMIT` / `LOG_RETENTION_DAYS`)
+- Activity logs (20000 entries / 90 days by default; tune with `LOG_LIMIT` / `LOG_RETENTION_DAYS`; flushed in ~1 s batches)
 
 ### Built-in validation
 
@@ -765,7 +773,7 @@ subhub/
 │   ├── index.html
 │   ├── install.html   Web setup wizard page
 │   └── assets/{style.css, app.js, boot.js, install.css, install.js}
-├── tests/             Unit tests (node:test, 53 cases: validation / store / secrets / auth-dns / domain-flow / hardening)
+├── tests/             Unit tests (node:test, 57 cases: validation / store / secrets / auth-dns / domain-flow / hardening)
 ├── docs/              README screenshots
 ├── data/subhub.sqlite Generated at runtime (SQLite); delete to reset
 ├── data/install.json  Installation marker (delete it + subhub.sqlite to run the wizard again)
@@ -833,6 +841,8 @@ EnvironmentFile=-/opt/subhub/.env
 [Install]
 WantedBy=multi-user.target
 ```
+
+> The service listens on `127.0.0.1:3000` by default (`HOST` defaults to `127.0.0.1`) for Nginx to reverse-proxy. To expose `IP:3000` directly without a proxy, set `HOST=0.0.0.0` in `.env` or the unit and accept the exposure risk.
 
 ### 6.2 Nginx reverse proxy
 
@@ -912,7 +922,7 @@ Per-user write throttling (12/min, 300/day) and registration throttling (5/hour 
 Set `REGISTER_INVITE_CODE=your-code` in `.env` and restart; the registration form will require the code.
 
 **Q: How are logs and backups handled?**
-Logs keep the latest 5000 entries for 30 days (`LOG_LIMIT` / `LOG_RETENTION_DAYS`). Export all data as JSON from the admin overview or subdomains as CSV from the review page; back up the `data/` directory regularly (including `subhub.sqlite` and `secrets.enc`, and keep the master key safe).
+Logs keep the latest 20000 entries for 90 days (`LOG_LIMIT` / `LOG_RETENTION_DAYS`), buffered in memory and flushed in ~1 s batches. Export all data as JSON from the admin overview or subdomains as CSV from the review page; back up the `data/` directory regularly (including `subhub.sqlite` and `secrets.enc`, and keep the master key safe).
 
 ---
 
