@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="免费二级域名分发平台：注册即得 10 个免费子域，支持 A / AAAA / CNAME / TXT，即时生效，绑定自己的服务器。" />
+<meta name="theme-color" content="#f6f7fb" />
+<title>SubHub · 免费二级域名</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f1420'/%3E%3Cpath d='M16 7l8 4.5v9L16 25l-8-4.5v-9L16 7z' fill='none' stroke='%236b8cff' stroke-width='2'/%3E%3Cpath d='M8 11.5l8 4.5 8-4.5M16 16v9' fill='none' stroke='%233ddc97' stroke-width='2'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/assets/style.css?v=20261219b" />
+</head>
+<body>
+  <div class="bg-layer" aria-hidden="true">
+    <div class="bg-glow bg-glow-a"></div>
+    <div class="bg-glow bg-glow-b"></div>
+    <div class="bg-grid"></div>
+  </div>
+
+  <div class="mock-banner" id="mock-banner" hidden role="alert">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l9 15.6H3L12 3.2z"/><path d="M12 9.4v4.2"/><path d="M12 16.6h.01"/></svg>
+    <span>当前为模拟模式，所作操作不会写入真实 DNS</span>
+  </div>
+
+  <header class="nav" id="nav"></header>
+  <main id="view" class="view">
+    <div class="boot">
+      <div class="boot-mark"></div>
+      <p>正在载入</p>
+    </div>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script src="/assets/boot.js?v=20261219b"></script>
+  <script type="module" src="/assets/app.js?v=20261219b"></script>
+</body>
+</html>

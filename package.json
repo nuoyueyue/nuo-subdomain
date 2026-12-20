@@ -1,0 +1,16 @@
+{
+  "name": "subhub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SubHub - 支持 Spaceship / Cloudflare / 阿里云 / 腾讯云 DNSPod 的二级域名分发平台（零依赖，node:sqlite 存储）",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test",
+    "dev": "node --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
