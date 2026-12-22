@@ -138,8 +138,36 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNITEOF
+  # 每日 03:00 自动备份（scripts/backup.sh 用 VACUUM INTO 取一致性快照，保留 7 份）
+  if [ -f "${APP_DIR}/scripts/backup.sh" ]; then
+    chmod +x "${APP_DIR}/scripts/backup.sh" || true
+    cat > "/etc/systemd/system/${SVC}-backup.service" <<BKEOF
+[Unit]
+Description=SubHub daily data backup
+After=network.target
+
+[Service]
+Type=oneshot
+Environment=APP_DIR=${APP_DIR}
+Environment=BACKUP_DIR=${BACKUP_DIR:-/var/backups/subhub}
+Environment=BACKUP_KEEP=${BACKUP_KEEP:-7}
+ExecStart=/bin/bash ${APP_DIR}/scripts/backup.sh
+BKEOF
+    cat > "/etc/systemd/system/${SVC}-backup.timer" <<BKEOF
+[Unit]
+Description=Run SubHub backup daily at 03:00
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+BKEOF
+  fi
   systemctl daemon-reload
   systemctl enable "$SVC" >/dev/null 2>&1 || true
+  systemctl enable --now "${SVC}-backup.timer" >/dev/null 2>&1 || warn "备份定时器注册失败，可手动执行 bash ${APP_DIR}/scripts/backup.sh"
   systemctl restart "$SVC" || {
     warn "启动失败，日志："
     journalctl -u "$SVC" -n 30 --no-pager 2>/dev/null | sed 's/^/       /' || true
@@ -193,6 +221,7 @@ if [ "$EXISTING" = "1" ]; then
   if [ "$LOOPBACK_ONLY" = "1" ]; then
     say "${D}（默认只监听本机回环：请用 Nginx 反代到 ${ACCESS_BASE}，或以 sudo BIND_HOST=0.0.0.0 bash install.sh 允许公网 IP 直连）${N}"
   fi
+  say "自动备份      每日 03:00 → ${BACKUP_DIR:-/var/backups/subhub}（保留 ${BACKUP_KEEP:-7} 份，systemctl list-timers ${SVC}-backup.timer）"
   say "服务管理      systemctl status ${SVC} ｜ journalctl -u ${SVC} -f"
   hr
   printf '\n'

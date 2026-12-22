@@ -10,6 +10,8 @@ const state = {
   adminSubs: [],
   adminTab: 'all',
   settingsDraft: null,
+  logPage: 1,
+  logPageSize: 100,
 };
 
 const view = document.getElementById('view');
@@ -767,8 +769,71 @@ curl -I http://blog.${esc(zone)}</span>
 }
 
 /* ------------------------------ 登录 / 注册 ------------------------------ */
+let turnstileToken = '';
+function loadTurnstileScript(cb) {
+  if (window.turnstile) { cb(); return; }
+  const sc = document.createElement('script');
+  sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  sc.async = true;
+  sc.onload = cb;
+  sc.onerror = () => toast('人机验证脚本加载失败，请刷新页面重试', 'err');
+  document.head.appendChild(sc);
+}
+
+function finishAuth(user, isLogin) {
+  state.user = user;
+  const next = sessionStorage.getItem('sh_after_login');
+  sessionStorage.removeItem('sh_after_login');
+  toast(isLogin ? '欢迎回来' : '账号已创建');
+  go(next || (state.user.role === 'admin' ? '/admin' : '/app'));
+}
+
+function renderTwoFactorStep(challengeToken) {
+  view.innerHTML = `
+  <div class="auth-wrap">
+    <div class="card auth-card">
+      <div class="auth-head">
+        <div style="display:flex;justify-content:center;margin-bottom:14px">${LOGO}</div>
+        <h2>两步验证</h2>
+        <p>请输入验证器 App 中的 6 位动态码，或输入一个未使用的恢复码</p>
+      </div>
+      <form class="form-grid" id="tf-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="tf-code">验证码 / 恢复码</label>
+          <input class="input mono" id="tf-code" placeholder="6 位数字，或 ABCD-EFGH" autocomplete="one-time-code" required />
+        </div>
+        <div id="tf-error" style="display:none" class="alert alert-warn">${ic('alert', 15)}<span></span></div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit" id="tf-submit">验证并登录</button>
+      </form>
+      <div class="auth-switch"><a href="#/login" id="tf-back">返回重新登录</a></div>
+    </div>
+  </div>`;
+  const form = view.querySelector('#tf-form');
+  const errBox = view.querySelector('#tf-error');
+  const btn = view.querySelector('#tf-submit');
+  view.querySelector('#tf-back').addEventListener('click', () => renderAuth('login'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.style.display = 'none';
+    btn.disabled = true;
+    try {
+      const r = await api('/auth/login/2fa', {
+        method: 'POST',
+        body: { challengeToken, code: view.querySelector('#tf-code').value.trim() },
+      });
+      finishAuth(r.user, true);
+    } catch (err) {
+      errBox.style.display = 'flex';
+      errBox.querySelector('span').textContent = err.message;
+      btn.disabled = false;
+    }
+  });
+}
+
 function renderAuth(mode) {
   const isLogin = mode === 'login';
+  const tsKey = !isLogin ? (state.config?.turnstileSiteKey || '') : '';
+  turnstileToken = '';
   view.innerHTML = `
   <div class="auth-wrap">
     <div class="card auth-card">
@@ -791,6 +856,8 @@ function renderAuth(mode) {
           <label class="field-label" for="a-pass">密码</label>
           <input class="input" id="a-pass" type="password" placeholder="${isLogin ? '输入密码' : '至少 8 位字符'}" autocomplete="${isLogin ? 'current-password' : 'new-password'}" required />
         </div>
+        ${isLogin ? `<div style="text-align:right;margin-top:-8px"><button type="button" class="btn btn-ghost btn-sm" id="a-forgot" style="padding:0;height:auto;color:var(--muted);font-size:12px">忘记密码？</button></div>` : ''}
+        ${tsKey ? `<div class="field"><label class="field-label">人机验证</label><div id="ts-widget"></div></div>` : ''}
         <div id="auth-error" style="display:none" class="alert alert-warn">${ic('alert', 15)}<span></span></div>
         <button class="btn btn-primary btn-lg btn-block" type="submit" id="auth-submit">${isLogin ? '登录' : '注册并进入'}</button>
       </form>
@@ -801,6 +868,19 @@ function renderAuth(mode) {
       </div>
     </div>
   </div>`;
+
+  if (tsKey) {
+    loadTurnstileScript(() => {
+      const el = view.querySelector('#ts-widget');
+      if (!el || !window.turnstile) return;
+      window.turnstile.render(el, {
+        sitekey: tsKey,
+        callback: (tok) => { turnstileToken = tok; },
+        'expired-callback': () => { turnstileToken = ''; },
+        'error-callback': () => { turnstileToken = ''; },
+      });
+    });
+  }
 
   const form = view.querySelector('#auth-form');
   const errBox = view.querySelector('#auth-error');
@@ -815,18 +895,53 @@ function renderAuth(mode) {
       password: view.querySelector('#a-pass').value,
       name: view.querySelector('#a-name')?.value.trim() || '',
     };
+    if (!isLogin && tsKey) payload.turnstileToken = turnstileToken;
     try {
       const r = await api(isLogin ? '/auth/login' : '/auth/register', { method: 'POST', body: payload });
-      state.user = r.user;
-      const next = sessionStorage.getItem('sh_after_login');
-      sessionStorage.removeItem('sh_after_login');
-      toast(isLogin ? '欢迎回来' : '账号已创建');
-      go(next || (state.user.role === 'admin' ? '/admin' : '/app'));
+      if (isLogin && r.twoFactorRequired) {
+        renderTwoFactorStep(r.challengeToken);
+        return;
+      }
+      finishAuth(r.user, isLogin);
     } catch (err) {
       errBox.style.display = 'flex';
       errBox.querySelector('span').textContent = err.message;
       btn.disabled = false;
+      if (!isLogin && tsKey && window.turnstile) {
+        try { window.turnstile.reset(); } catch { /* ignore */ }
+        turnstileToken = '';
+      }
     }
+  });
+
+  view.querySelector('#a-forgot')?.addEventListener('click', () => {
+    const prefill = view.querySelector('#a-email').value.trim();
+    openModal({
+      title: '忘记密码',
+      body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">提交后管理员会在后台看到重置申请，并为你生成临时密码。管理员处理后请通过约定渠道把临时密码交给你，首次登录必须修改密码。</p>
+             <div class="field"><label class="field-label">注册邮箱</label>
+               <input class="input" id="fp-email" type="email" value="${esc(prefill)}" placeholder="you@example.com" /></div>
+             <div class="field"><label class="field-label">备注（可选）</label>
+               <input class="input" id="fp-note" maxlength="120" placeholder="例如：原邮箱无法使用 / 用户名" /></div>
+             <div id="fp-out" style="margin-top:10px"></div>`,
+      footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="fp-send">提交申请</button>`,
+      onMount(el, close) {
+        el.querySelector('#fp-send').addEventListener('click', async (ev) => {
+          ev.currentTarget.disabled = true;
+          try {
+            const r = await api('/auth/forgot-password', {
+              method: 'POST',
+              body: { email: el.querySelector('#fp-email').value.trim(), note: el.querySelector('#fp-note').value.trim() },
+            });
+            el.querySelector('#fp-out').innerHTML = `<div class="alert alert-ok" style="margin:0">${ic('check', 15)}<span>${esc(r.message || '申请已提交，请等待管理员处理')}</span></div>`;
+            ev.currentTarget.hidden = true;
+          } catch (err) {
+            el.querySelector('#fp-out').innerHTML = `<div class="alert alert-warn" style="margin:0">${ic('alert', 15)}<span>${esc(err.message)}</span></div>`;
+            ev.currentTarget.disabled = false;
+          }
+        });
+      },
+    });
   });
 }
 
@@ -1233,6 +1348,18 @@ async function renderDomainDetail(token, force = false) {
   if (token !== routeToken) return;
   state.config = cfg;
   state.subs = d.item ? [d.item] : state.subs;
+
+  // 刷新检测反馈：结果未变化时也明确告知用户「已重新检测」，避免以为按钮没生效
+  const fp = JSON.stringify({ ssl: d.ssl, zone: d.zone, lookup: d.lookup });
+  state.detailFp = state.detailFp || {};
+  const prevFp = state.detailFp[id];
+  state.detailFp[id] = fp;
+  if (force) {
+    const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    setTimeout(() => {
+      toast(fp === prevFp ? `已重新检测（${stamp}），未发现变化` : `已重新检测（${stamp}），结果已更新`, 'ok');
+    }, 60);
+  }
 
   const sub = d.item;
   const fqdn = sub.fqdn;
@@ -1711,6 +1838,13 @@ function renderAccount() {
           </div>
         </div>
         <div class="card">
+          <div class="card-head"><h3>两步验证（2FA）</h3><span class="badge ${u.twoFactorEnabled ? 'badge-active' : 'badge-muted'}">${u.twoFactorEnabled ? '已开启' : '未开启'}</span></div>
+          <div class="card-pad">
+            <p class="hint-inline" style="margin-bottom:10px">开启后，登录时除密码外还需输入验证器 App（Google Authenticator、1Password、Microsoft Authenticator 等）生成的 6 位动态码。管理员账号强烈建议开启；开启时会展示 8 个一次性恢复码，请妥善离线保存。</p>
+            <button class="btn ${u.twoFactorEnabled ? '' : 'btn-primary'}" id="p-2fa-toggle">${ic('lock', 14)} ${u.twoFactorEnabled ? '关闭两步验证' : '开启两步验证'}</button>
+          </div>
+        </div>
+        <div class="card">
           <div class="card-head"><h3>登录设备</h3></div>
           <div class="card-pad">
             <p class="hint-inline" style="margin-bottom:10px">怀疑账号在其它设备登录过？退出所有设备会作废该账号全部会话（包括当前浏览器），需要重新登录。</p>
@@ -1720,6 +1854,75 @@ function renderAccount() {
       </div>
     </div>
   </div>`;
+
+  view.querySelector('#p-2fa-toggle')?.addEventListener('click', async () => {
+    if (!u.twoFactorEnabled) {
+      let setup;
+      try {
+        setup = await api('/me/2fa/setup');
+      } catch (err) {
+        toast(err.message, 'err');
+        return;
+      }
+      openModal({
+        title: '开启两步验证',
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.75">1. 在验证器 App 中「添加账号 → 输入设置密钥」，手动输入下面的密钥（类型选「基于时间」）：</p>
+               <div class="alert alert-warn" style="margin:8px 0"><span>密钥：<b class="mono" style="user-select:all;font-size:14px">${esc(setup.secret)}</b></span></div>
+               <p style="font-size:12px;color:var(--muted);line-height:1.7;word-break:break-all">或使用链接：<span class="mono" style="user-select:all">${esc(setup.otpauthUri)}</span></p>
+               <div class="field" style="margin-top:12px"><label class="field-label">输入 App 当前显示的 6 位验证码</label>
+                 <input class="input mono" id="tfa-code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" /></div>
+               <div id="tfa-out" style="margin-top:8px"></div>`,
+        footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="tfa-ok">验证并开启</button>`,
+        onMount(el, close) {
+          el.querySelector('#tfa-ok').addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              const r = await api('/me/2fa/enable', { method: 'POST', body: { code: el.querySelector('#tfa-code').value.trim() } });
+              state.user = r.user;
+              // 用恢复码替换弹窗内容（只展示一次）
+              el.querySelector('.modal-body').innerHTML = `<div class="alert alert-warn" style="margin:0 0 12px">${ic('alert', 15)}<span>两步验证已开启。请立即保存下面 8 个一次性恢复码（每个只能用一次，用于手机丢失时登录）：</span></div>
+                <div class="mono" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;user-select:all">${r.recoveryCodes.map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+                <p style="font-size:12px;color:var(--muted);margin-top:12px">关闭弹窗前请确认已复制保存；恢复码不会再次显示。</p>`;
+              const foot = el.querySelector('.modal-foot');
+              foot.innerHTML = '<button class="btn btn-primary" id="tfa-done">我已保存</button>';
+              foot.querySelector('#tfa-done').addEventListener('click', () => { close(); renderRoute(); });
+            } catch (err) {
+              el.querySelector('#tfa-out').innerHTML = `<div class="alert alert-warn" style="margin:0">${ic('alert', 15)}<span>${esc(err.message)}</span></div>`;
+              ev.currentTarget.disabled = false;
+            }
+          });
+        },
+      });
+    } else {
+      openModal({
+        title: '关闭两步验证',
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">关闭后登录只需要密码。需要验证当前密码与动态码 / 恢复码。</p>
+               <div class="field"><label class="field-label">当前密码</label>
+                 <input class="input" id="tfd-pass" type="password" autocomplete="current-password" /></div>
+               <div class="field"><label class="field-label">动态码或恢复码</label>
+                 <input class="input mono" id="tfd-code" placeholder="6 位数字，或 ABCD-EFGH" autocomplete="one-time-code" /></div>`,
+        footer: `<button class="btn" data-close>取消</button><button class="btn btn-danger" id="tfd-ok">确认关闭</button>`,
+        onMount(el, close) {
+          el.querySelector('#tfd-ok').addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              const r = await api('/me/2fa/disable', {
+                method: 'POST',
+                body: { password: el.querySelector('#tfd-pass').value, code: el.querySelector('#tfd-code').value.trim() },
+              });
+              state.user = r.user;
+              close();
+              toast('两步验证已关闭', 'ok');
+              renderRoute();
+            } catch (err) {
+              toast(err.message, 'err');
+              ev.currentTarget.disabled = false;
+            }
+          });
+        },
+      });
+    }
+  });
 
   view.querySelector('#p-logout-all')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '退出所有设备', desc: '所有已登录设备（含当前浏览器）都会退出登录，确定继续？', confirmText: '全部退出', danger: true });
@@ -1792,9 +1995,7 @@ async function renderAdmin(token, tab) {
   if (tab === 'requests') bindAdminRequests();
   if (tab === 'users') bindAdminUsers();
   if (tab === 'settings') bindAdminSettings();
-  if (tab === 'logs') {
-    // 日志只读
-  }
+  if (tab === 'logs') bindAdminLogs();
   if (tab === 'reports') bindAdminReports();
 }
 
@@ -2077,10 +2278,30 @@ function bindAdminRequests() {
 }
 
 async function adminUsersHTML(token) {
-  const data = await api('/admin/users');
+  const [data, preq] = await Promise.all([api('/admin/users'), api('/admin/password-requests')]);
   if (token !== routeToken) return '';
+  const openReqs = (preq.items || []).filter((r) => r.status === 'open');
   return `
   <div class="page-head"><div><h1>用户</h1><p>共 ${data.items.length} 个账号 · 默认额度 ${data.defaultQuota ?? 10}</p></div></div>
+  ${openReqs.length ? `
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-head"><h3>${ic('lock', 15)} 重置密码申请</h3><span class="badge badge-pending">${openReqs.length} 条待处理</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>用户</th><th>备注</th><th>提交时间</th><th class="t-actions">操作</th></tr></thead>
+      <tbody>
+        ${openReqs.map((r) => `
+        <tr>
+          <td><div style="font-size:13px">${esc(r.userName || r.email)}</div><div class="cell-sub">${esc(r.email)}</div></td>
+          <td><span style="font-size:12px;color:var(--text-2)">${esc(r.note || '—')}</span></td>
+          <td><span style="color:var(--muted);font-size:12px">${fmtDate(r.createdAt)}</span></td>
+          <td class="t-actions"><div class="row-actions">
+            <button class="btn btn-sm btn-primary" data-pw-resolve="${r.id}" data-email="${esc(r.email)}">生成临时密码</button>
+            <button class="btn btn-sm" data-pw-ignore="${r.id}">忽略</button>
+          </div></td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>
+  </div>` : ''}
   <div class="card"><div class="table-wrap"><table>
     <thead><tr><th>用户</th><th>角色</th><th>子域 / 额度</th><th>状态</th><th>注册时间</th><th class="t-actions">操作</th></tr></thead>
     <tbody>
@@ -2106,6 +2327,40 @@ async function adminUsersHTML(token) {
 }
 
 function bindAdminUsers() {
+  view.querySelectorAll('[data-pw-ignore]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await api(`/admin/password-requests/${b.dataset.pwIgnore}/ignore`, { method: 'POST', body: {} });
+        toast('已忽略该申请');
+        renderRoute();
+      } catch (err) { toast(err.message, 'err'); b.disabled = false; }
+    });
+  });
+  view.querySelectorAll('[data-pw-resolve]').forEach((b) => {
+    b.addEventListener('click', () => {
+      openModal({
+        title: '处理重置密码申请',
+        body: `<p style="font-size:12.5px;color:var(--text-2);line-height:1.7">将为 <b>${esc(b.dataset.email)}</b> 生成新的随机临时密码并退出其全部会话；对方首次登录后必须先修改密码。</p>
+               <div id="pwr-out" style="margin-top:12px"></div>`,
+        footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="pwr-ok">生成并重置</button>`,
+        onMount(el, close) {
+          el.querySelector('#pwr-ok').addEventListener('click', async (ev) => {
+            ev.currentTarget.disabled = true;
+            try {
+              const r = await api(`/admin/password-requests/${b.dataset.pwResolve}/resolve`, { method: 'POST', body: {} });
+              el.querySelector('#pwr-out').innerHTML = `<div class="alert alert-warn" style="margin:0">${ic('alert', 15)}<span>临时密码：<b class="mono" style="user-select:all">${esc(r.password)}</b><br>请复制后通过安全渠道告知用户；对方首次登录时必须立即修改密码</span></div>`;
+              ev.currentTarget.hidden = true;
+              renderRoute();
+            } catch (err) {
+              toast(err.message, 'err');
+              ev.currentTarget.disabled = false;
+            }
+          });
+        },
+      });
+    });
+  });
   view.querySelectorAll('[data-toggle]').forEach((b) => {
     b.addEventListener('click', async () => {
       try {
@@ -2484,14 +2739,49 @@ function bindAdminSettings() {
 }
 
 async function adminLogsHTML(token) {
-  const data = await api('/admin/logs');
+  const page = Math.max(1, Number(state.logPage || 1));
+  const size = [100, 200, 500].includes(Number(state.logPageSize)) ? Number(state.logPageSize) : 100;
+  const data = await api(`/admin/logs?page=${page}&pageSize=${size}`);
   if (token !== routeToken) return '';
   const logs = data.items || [];
+  const total = data.total ?? logs.length;
+  const totalPages = data.totalPages ?? 1;
+  const fromIdx = total ? (data.page - 1) * data.pageSize + 1 : 0;
+  const toIdx = total ? fromIdx + logs.length - 1 : 0;
   return `
-  <div class="page-head"><div><h1>操作日志</h1><p>最近 ${logs.length} 条系统与用户行为</p></div></div>
-  <div class="card"><div class="log-list" style="max-height:none">
-    ${logs.length ? logs.map(logItemHTML).join('') : '<div class="empty">暂无日志</div>'}
-  </div></div>`;
+  <div class="page-head">
+    <div><h1>操作日志</h1><p>第 ${fromIdx}–${toIdx} 条 / 共 ${total} 条（每页 ${data.pageSize} 条）</p></div>
+    <div class="spacer"></div>
+    <select class="input" id="log-size" style="width:auto;height:34px;padding:0 10px" aria-label="每页条数">
+      ${[100, 200, 500].map((n) => `<option value="${n}" ${n === data.pageSize ? 'selected' : ''}>每页 ${n} 条</option>`).join('')}
+    </select>
+  </div>
+  <div class="card">
+    <div class="log-list" style="max-height:none">
+      ${logs.length ? logs.map(logItemHTML).join('') : '<div class="empty">暂无日志</div>'}
+    </div>
+    <div class="card-pad" style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--line)">
+      <button class="btn btn-sm" id="log-prev" ${data.page <= 1 ? 'disabled' : ''}>上一页</button>
+      <span class="card-sub">第 ${data.page} / ${totalPages} 页</span>
+      <button class="btn btn-sm" id="log-next" ${data.hasMore ? '' : 'disabled'}>下一页</button>
+    </div>
+  </div>`;
+}
+
+function bindAdminLogs() {
+  view.querySelector('#log-prev')?.addEventListener('click', () => {
+    state.logPage = Math.max(1, (state.logPage || 1) - 1);
+    renderRoute();
+  });
+  view.querySelector('#log-next')?.addEventListener('click', () => {
+    state.logPage = (state.logPage || 1) + 1;
+    renderRoute();
+  });
+  view.querySelector('#log-size')?.addEventListener('change', (e) => {
+    state.logPageSize = Number(e.target.value) || 100;
+    state.logPage = 1;
+    renderRoute();
+  });
 }
 
 async function adminReportsHTML(token) {

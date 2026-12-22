@@ -40,6 +40,7 @@ function freshDb() {
     settings: defaultSettings(),
     mockRecords: {},
     orphans: [],
+    passwordRequests: [],
   };
 }
 
@@ -54,6 +55,7 @@ const persisted = {
   reports: new Map(),
   logs: new Map(),
   orphans: new Map(),
+  passwordRequests: new Map(),
   settings: '',
   mockRecords: '',
 };
@@ -74,6 +76,7 @@ function openSqlite() {
     CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS logs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS orphans (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS password_requests (id TEXT PRIMARY KEY, data TEXT NOT NULL);
   `);
   return database;
 }
@@ -116,6 +119,7 @@ function loadAll() {
   next.reports = sqlite.prepare('SELECT data FROM reports ORDER BY rowid DESC').all().map((r) => JSON.parse(r.data));
   next.logs = sqlite.prepare('SELECT data FROM logs ORDER BY rowid DESC LIMIT ?').all(config.logLimit).map((r) => JSON.parse(r.data));
   next.orphans = sqlite.prepare('SELECT data FROM orphans ORDER BY rowid DESC').all().map((r) => JSON.parse(r.data));
+  next.passwordRequests = sqlite.prepare('SELECT data FROM password_requests ORDER BY rowid DESC').all().map((r) => JSON.parse(r.data));
   return next;
 }
 
@@ -132,6 +136,7 @@ function refreshSnapshot() {
   persisted.reports = mapOf(db.reports, (r) => r.id);
   persisted.logs = mapOf(db.logs, (l) => l.id);
   persisted.orphans = mapOf(db.orphans || [], (o) => o.id);
+  persisted.passwordRequests = mapOf(db.passwordRequests || [], (r) => r.id);
   persisted.settings = JSON.stringify(db.settings);
   persisted.mockRecords = JSON.stringify(db.mockRecords || {});
 }
@@ -156,6 +161,8 @@ function migrateLegacyJson() {
     const parsed = JSON.parse(fs.readFileSync(LEGACY_FILE, 'utf8'));
     const next = freshDb();
     Object.assign(next, parsed);
+    if (!Array.isArray(next.orphans)) next.orphans = [];
+    if (!Array.isArray(next.passwordRequests)) next.passwordRequests = [];
     next.settings = { ...defaultSettings(), ...(parsed.settings || {}) };
     applyMigrations(next);
     Object.assign(db, next);
@@ -256,6 +263,7 @@ export function saveNow(opts = {}) {
       reports: mapOf(db.reports, (r) => r.id),
       logs: mapOf(db.logs, (l) => l.id),
       orphans: mapOf(db.orphans || [], (o) => o.id),
+      passwordRequests: mapOf(db.passwordRequests || [], (r) => r.id),
       settings: JSON.stringify(db.settings),
       mockRecords: JSON.stringify(db.mockRecords || {}),
     };
@@ -272,6 +280,8 @@ export function saveNow(opts = {}) {
     const delLog = sqlite.prepare('DELETE FROM logs WHERE id = ?');
     const upsertOrphan = sqlite.prepare('INSERT INTO orphans (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data');
     const delOrphan = sqlite.prepare('DELETE FROM orphans WHERE id = ?');
+    const upsertPwReq = sqlite.prepare('INSERT INTO password_requests (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data');
+    const delPwReq = sqlite.prepare('DELETE FROM password_requests WHERE id = ?');
     const upsertKv = sqlite.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
 
     sqlite.exec('BEGIN IMMEDIATE');
@@ -286,6 +296,7 @@ export function saveNow(opts = {}) {
       syncLogs(cur.logs, persisted.logs, upsertLog, delLog);
       if (!logsOnly) {
         syncTable(cur.orphans, persisted.orphans, upsertOrphan, delOrphan, { reverse: true });
+        syncTable(cur.passwordRequests, persisted.passwordRequests, upsertPwReq, delPwReq, { reverse: true });
 
         if (cur.settings !== persisted.settings) upsertKv.run('settings', cur.settings);
         if (cur.mockRecords !== persisted.mockRecords) upsertKv.run('mockRecords', cur.mockRecords);
@@ -303,6 +314,7 @@ export function saveNow(opts = {}) {
       persisted.subdomains = cur.subdomains;
       persisted.reports = cur.reports;
       persisted.orphans = cur.orphans;
+      persisted.passwordRequests = cur.passwordRequests;
       persisted.settings = cur.settings;
       persisted.mockRecords = cur.mockRecords;
     }
@@ -384,6 +396,19 @@ export function log(level, action, detail = '', actor = 'system') {
   scheduleLogFlush();
 }
 
+/** 健康检查：DB 可读 + 文件大小（供 /healthz 使用） */
+export function healthCheck() {
+  if (!sqlite) return { ok: false, error: 'store not initialised' };
+  try {
+    sqlite.prepare('SELECT 1').get();
+    let size = 0;
+    try { size = fs.statSync(DB_FILE).size; } catch { /* ignore */ }
+    return { ok: true, size, logs: db.logs.length, orphans: (db.orphans || []).length };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 /** 序列化给前端的用户对象（去掉密码哈希） */
 export function publicUser(u) {
   if (!u) return null;
@@ -396,6 +421,7 @@ export function publicUser(u) {
     role: u.role,
     status: u.status,
     mustChangePassword: Boolean(u.mustChangePassword),
+    twoFactorEnabled: Boolean(u.twoFactor?.enabled),
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt || null,
   };

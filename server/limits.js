@@ -1,6 +1,7 @@
 /**
  * 内存限流工具：固定时间窗 + 定期清理 + 容量上限，避免被随机键撑爆内存。
  */
+import { incMetric } from './metrics.js';
 
 export function createWindowLimiter({ windowMs = 60_000, max = 60, maxKeys = 50_000, name = 'limiter' } = {}) {
   const buckets = new Map();
@@ -26,6 +27,7 @@ export function createWindowLimiter({ windowMs = 60_000, max = 60, maxKeys = 50_
       const rec = buckets.get(key);
       if (!rec || now - rec.t >= windowMs) return { ok: true, remaining: max, retryAfter: 0 };
       const remaining = max - rec.n;
+      if (remaining <= 0) incMetric('rate_limit_rejects_total');
       return {
         ok: remaining > 0,
         remaining: Math.max(0, remaining),
@@ -43,6 +45,7 @@ export function createWindowLimiter({ windowMs = 60_000, max = 60, maxKeys = 50_
       }
       // 已存在的键：先看容量，再判断是否超限
       if (rec.n >= max) {
+        incMetric('rate_limit_rejects_total');
         return { ok: false, remaining: 0, retryAfter: Math.ceil((windowMs - (now - rec.t)) / 1000) };
       }
       rec.n += 1;

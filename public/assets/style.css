@@ -345,6 +345,7 @@ button.zone-chip.is-active { color: var(--accent-2); border-color: rgba(124, 58,
 .auth-note svg { flex: none; margin-top: 2px; }
 .alert { display: flex; gap: 9px; padding: 11px 13px; border-radius: var(--radius-sm); font-size: 12.5px; line-height: 1.55; }
 .alert-warn { background: var(--amber-soft); border: 1px solid rgba(217, 119, 6, 0.24); color: #92400e; }
+.alert-ok { background: #ecfdf5; border: 1px solid rgba(16, 185, 129, 0.25); color: #065f46; }
 
 /* ============ 统计 ============ */
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }

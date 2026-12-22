@@ -137,7 +137,7 @@ cd /opt/subhub-test && sudo -u subhub PORT=3001 /opt/node/bin/node server/index.
 node --test          # 需要 Node >= 22，零额外依赖
 ```
 
-共 57 个用例，覆盖：前缀 / 记录值 / CNAME / TTL 校验，内网地址拦截，配额与去重，首域审核，用户单独额度，记录增删改与对账（含反向差集清理），删除失败孤儿队列与重试，举报待复核标记与解除，临时密码强制改密、暂停不占配额、默认本机监听与日志批量落盘，凭证 AES-256-GCM 加解密与旧格式兼容，SQLite 存储与旧 `db.json` 迁移，密码策略、哈希与登录限流，限流器容量淘汰，客户端 IP 解析，DNS 平台元数据、默认指向 IP 公网校验等。
+共 63 个用例，覆盖：前缀 / 记录值 / CNAME / TTL 校验，内网地址拦截，配额与去重，首域审核，用户单独额度，记录增删改与对账（含反向差集清理），删除失败孤儿队列与重试，举报待复核标记与解除，临时密码强制改密、暂停不占配额、默认本机监听与日志批量落盘，凭证 AES-256-GCM 加解密与旧格式兼容，SQLite 存储与旧 `db.json` 迁移，密码策略、哈希与登录限流，限流器容量淘汰，管理员写限流，TOTP 两步验证 / 恢复码、注册人机验证开关、设置变更日志旧值比对、健康检查与改密申请持久化、管理端日志分页（可翻到第 501 条 / 游标 / 时间范围），客户端 IP 解析，DNS 平台元数据、默认指向 IP 公网校验等。
 
 ### 1.7 数据存储与多实例
 
@@ -151,18 +151,19 @@ node --test          # 需要 Node >= 22，零额外依赖
 
 - **安装令牌**：未安装时服务自动生成一次性 `data/setup.token`（权限 600）并打印到启动日志，提交安装向导必须携带；完成安装后立即删除。未配置令牌时只允许本机回环地址完成安装。
 - **私有地址拦截**：`A / AAAA` 记录禁止指向内网、回环、链路本地与保留地址（`10.x`、`127.x`、`192.168.x`、`169.254.x` 等，避免 SSRF / 内网探测）；TLS 证书检测也只对公网地址握手。
-- **注册风控**：单 IP 每小时最多注册 `REGISTER_PER_IP_HOUR`（默认 5）个，全站每日上限 `REGISTER_DAILY_LIMIT`（默认 50）；可设置 `REGISTER_INVITE_CODE` 开启邀请码；新账号首个子域默认强制人工审核（后台可关）。
-- **写操作限流**：单用户 DNS 写操作 12 次/分钟、300 次/天（可配），超限返回 429；公共查重与举报各自独立限流；限流数据带过期清理与容量上限。
+- **注册风控**：单 IP 每小时最多注册 `REGISTER_PER_IP_HOUR`（默认 5）个，全站每日上限 `REGISTER_DAILY_LIMIT`（默认 50）；可设置 `REGISTER_INVITE_CODE` 开启邀请码；**可选人机验证**：配置 `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`（Cloudflare Turnstile）后注册必须通过校验，留空则不启用；新账号首个子域默认强制人工审核（后台可关）。
+- **写操作限流**：普通用户 DNS 写操作 12 次/分钟、300 次/天（可配），超限返回 429；**管理员同样受限**，默认 36 次/分钟、900 次/天（`ADMIN_WRITE_PER_MINUTE` / `ADMIN_WRITE_PER_DAY`，普通用户 3 倍），避免管理员会话被劫持后无限下发 DNS 记录；公共查重与举报各自独立限流；限流数据带过期清理与容量上限。
+- **两步验证（2FA）**：账户页可开启 TOTP（Google Authenticator / 1Password 等，RFC 6238，零第三方依赖）；开启时展示 8 个一次性恢复码（哈希入库、用后失效）；登录先校验密码，再要求 6 位动态码或恢复码，验证码连续失败 5 次锁定 10 分钟。管理员账号建议开启。
 - **登录保护**：统一 `getClientIp()`，仅在连接来自本机回环代理时采信 `X-Forwarded-For`（`TRUST_PROXY` 可调）；IP + 邮箱 10 分钟 8 次，账号维度宽阈值 50 次，避免被恶意锁死管理员。
 - **删除失败不丢账**：删除子域时若线上删除失败（非鉴权错误），子域进入「待清理」队列，管理端概览可查看并重试，不再假装成功。
 - **双向对账**：除补写缺失记录外，还会列出线上多出来、非平台创建的记录；开启「自动删除非平台记录」后对账时清理（默认关闭）。
 - **举报待复核（不中断解析）**：24 小时内同一本站域名被 ≥3 个**不同来源 IP** 举报，或出现 ≥3 种**不同举报类型**时，自动标记「待复核」并在用户端显示黄条，解析暂不中断（`REPORT_AUTO_SUSPEND` 可调 / 0 关闭）。管理端「域名审核 → 待复核」可一键 **核实无问题**（解除标记并批量忽略该域名待处理举报）或 **暂停解析**。计数口径：同一来源 IP + 同一域名 + 同一类型 24 小时内只计一次（来源以匿名哈希记录，不存明文 IP）；不同 IP 分别计数，不同类型分别计数，因此上限为「来源数 × 类型数」。
 - **紧急暂停**：后台「站点设置」可一键暂停全部新申请与解析写入，用于滥用应急处置。
-- **会话与密码**：停用账号 / 重置密码自动踢掉该用户全部会话；支持「退出所有设备」；改密后只保留当前会话；拒绝常见弱密码；管理员重置用户密码无需邮件服务（生成随机临时密码）。**强制改密**：被重置密码的账号（`mustChangePassword`）下次登录后会停在改密页，服务端同时拒绝改密前的所有业务接口（如申请子域），改密成功后才恢复。
+- **会话与密码**：停用账号 / 重置密码自动踢掉该用户全部会话；支持「退出所有设备」；改密后只保留当前会话；拒绝常见弱密码；管理员重置用户密码无需邮件服务（生成随机临时密码）。**强制改密**：被重置密码的账号（`mustChangePassword`）下次登录后会停在改密页，服务端同时拒绝改密前的所有业务接口（如申请子域），改密成功后才恢复。**忘记密码申请**：登录页可提交重置申请（不泄露邮箱是否注册），管理端「用户」页看到待处理队列，一键生成临时密码并强制改密。
 - **配额口径**：已暂停（`suspended`，管理员处置中）与已驳回的子域**不占用**用户额度，用户可继续申请新子域。
 - **危险操作二次确认**：切换 DNS 平台、增加或删除根域名，以及管理员**暂停解析**、**删除用户域名**，都需要输入当前管理员密码。
 - **响应头与静态文件**：内置 CSP、HSTS（仅在 HTTPS 上下文下发：直连 TLS、反代传 `X-Forwarded-Proto: https` 或 `PUBLIC_URL` 为 https；按 RFC 6797，HTTP 响应中的 HSTS 会被浏览器忽略）、`Permissions-Policy`、`X-Content-Type-Options`；静态服务显式拒绝点文件与越界路径；写请求校验 `Origin` / `Sec-Fetch-Site`。
-- **可观测与备份**：日志保留 **20000 条 / 90 天**（`LOG_LIMIT` / `LOG_RETENTION_DAYS` 可配）；`log()` 写入内存后按 1 秒合并批量落盘（`scheduleLogFlush`，只提交 logs 表，退出 / 关闭库 / 跨实例同步前自动 flush），不再每条日志都 diff 全库；后台支持一键导出全部数据 JSON 与域名 CSV；`APP_MASTER_KEY` 支持写成 `file:/run/secrets/xxx` 与密文分开存放。
+- **可观测与备份**：日志保留 **20000 条 / 180 天**（`LOG_LIMIT` / `LOG_RETENTION_DAYS` 可配）；`log()` 写入内存后按 1 秒合并批量落盘（`scheduleLogFlush`，只提交 logs 表，退出 / 关闭库 / 跨实例同步前自动 flush），不再每条日志都 diff 全库；后台支持一键导出全部数据 JSON 与域名 CSV；`APP_MASTER_KEY` 支持写成 `file:/run/secrets/xxx` 与密文分开存放。**健康与指标**：`/healthz` 返回进程与 SQLite 状态（DB 异常时 503）；`/metrics` 输出 Prometheus 文本指标（子域状态分布、用户数、日志行数、孤儿队列、密码申请、限流拒绝次数、DNS 写失败次数等），需管理员会话、`METRICS_TOKEN` 或本机回环访问。**自动备份**：`scripts/backup.sh` 用 SQLite `VACUUM INTO` 取一致性快照并打包 `secrets.enc`（未配置凭证时归档不含该文件，并在输出中明确提示「本包不含 DNS 凭证（当前未配置）」），`install.sh` 会注册每日 03:00 的 systemd timer，默认保留 7 份到 `/var/backups/subhub`（定时器仅 Linux/systemd，Windows 用法见常见问题）。
 
 ---
 
@@ -236,12 +237,12 @@ data/secrets.enc      密文：salt / iv / tag / ciphertext，每份独立随机
 
 ### 用户端
 
-- 注册 / 登录（scrypt 加盐哈希，HttpOnly 会话 Cookie，7 天）
+- 注册 / 登录（scrypt 加盐哈希，HttpOnly 会话 Cookie，7 天；支持 TOTP 两步验证；可选 Turnstile 人机验证；登录页「忘记密码」可提交重置申请）
 - 首页实时查询前缀是否可用（先查平台数据，再做一次真实 DNS 探测，避免抢注冲突）
 - 申请子域：选根域名 → 填前缀 → 选 `A / AAAA / CNAME / TXT` → 填指向 → 选 TTL
 - 域名列表：状态、一键复制、改指向（自动先删旧记录再写新记录）、删除（同步回收线上记录，失败自动进入待清理队列）
 - 详情页：SSL 证书、根域名到期、解析模式、DNS 记录增删改；证书 10 分钟 / 解析 60 秒缓存，「刷新检测」会绕过缓存实时重查
-- 配额与「生效中 / 待审核 / 已暂停」统计；账户页支持退出所有设备
+- 配额与「生效中 / 待审核 / 已暂停」统计；账户页支持退出所有设备、开启 / 关闭 TOTP 两步验证
 
 ### 管理端
 
@@ -251,8 +252,9 @@ data/secrets.enc      密文：salt / iv / tag / ciphertext，每份独立随机
 - 站点设置：站点名、标语、开放注册、自动通过、新账号首域审核、紧急暂停、单用户上限、风险提示、保留前缀、根域名列表、自动清理非平台记录、**DNS 平台切换与凭证管理**（需管理员密码确认）
 - **对账 DNS**：补写缺失记录、纠正状态、列出线上非平台记录（可自动清理）、重试待清理的删除失败记录
 - **举报处理**：多次举报自动标记待复核（不自动中断解析）；管理端可核实无问题解除标记并批量忽略该域名的待处理举报，或暂停解析；也可按单条举报处理 / 忽略 / 重新打开
+- **用户重置密码申请**：登录页「忘记密码」提交的申请在「用户」页顶部展示，可一键生成临时密码（强制改密）或忽略
 - **数据导出**：全部数据 JSON（`/api/admin/export/all.json`）与域名列表 CSV（`/api/admin/export/subdomains.csv`）
-- 操作日志（默认保留 20000 条 / 90 天，可按 `LOG_LIMIT` / `LOG_RETENTION_DAYS` 调整；按 1 秒合并批量落盘）
+- 操作日志（默认保留 20000 条 / 180 天，可按 `LOG_LIMIT` / `LOG_RETENTION_DAYS` 调整；按 1 秒合并批量落盘；页面支持分页翻看全部日志，接口支持 `?page` / `?pageSize`、`?before` 游标与 `?from` / `?to` 时间范围；站点设置变更会记录「旧值 → 新值」）
 
 ### 内置校验
 
@@ -265,9 +267,9 @@ data/secrets.enc      密文：salt / iv / tag / ciphertext，每份独立随机
 | CNAME / MX | 必须是合法域名，且不能指向本根域名下；可配置禁止后缀 |
 | TTL | 申请与记录编辑统一夹到 60–86400 秒（各平台免费版再自动兜底到 600） |
 | 配额 | 站点默认上限（默认 10），可按用户单独调整 |
-| 写操作 | 每用户 12 次/分钟、300 次/天（可配） |
-| 注册 | 单 IP 5 次/小时、全站 50 次/天（可配），可选邀请码，新账号首域人工审核 |
-| 登录 | IP + 邮箱 10 分钟 8 次，账号维度 50 次 |
+| 写操作 | 每用户 12 次/分钟、300 次/天（可配）；管理员 36 次/分钟、900 次/天（可配，不再豁免） |
+| 注册 | 单 IP 5 次/小时、全站 50 次/天（可配），可选邀请码、Turnstile 人机验证，新账号首域人工审核 |
+| 登录 | IP + 邮箱 10 分钟 8 次，账号维度 50 次；2FA 验证码 5 次/10 分钟 |
 
 ---
 
@@ -279,7 +281,8 @@ subhub/
 ├── server/
 │   ├── index.js       HTTP 入口、静态资源、优雅退出
 │   ├── http.js        极简路由器 / 中间件 / 静态文件（零依赖）
-│   ├── api.js         全部 REST 路由
+│   ├── api.js         路由挂载与中间件入口
+│   ├── routes/        接口路由：public / auth / user / admin（+ shared 工具与写限流）
 │   ├── setup.js       网页安装向导：状态判定、写入 .env 与加密凭证、建管理员
 │   ├── provider-config.js  切换 DNS 平台 / 保存平台凭证（写 secrets.enc 与 .env）
 │   ├── auth.js        scrypt 密码、会话、权限中间件
@@ -294,13 +297,17 @@ subhub/
 │   ├── store.js       SQLite 存储（WAL、行级 upsert、多实例同步、旧库迁移）
 │   ├── limits.js      限流器 / TTL 缓存（带过期清理与容量上限）
 │   ├── net-guard.js   客户端 IP 解析 + 内网地址判定
+│   ├── totp.js        TOTP 两步验证（RFC 6238）与恢复码
+│   ├── turnstile.js   可选的 Cloudflare Turnstile 人机验证
+│   ├── metrics.js     运行指标计数（/metrics）
 │   ├── password-policy.js  弱密码校验
 │   └── config.js      .env 解析
+├── scripts/backup.sh  数据备份脚本（VACUUM INTO + secrets.enc，保留最近 N 份）
 ├── public/
 │   ├── index.html
 │   ├── install.html   网页安装向导页面
 │   └── assets/{style.css, app.js, boot.js, install.css, install.js}
-├── tests/             单元测试（node:test，57 个用例：validation / store / secrets / auth-dns / domain-flow / hardening）
+├── tests/             单元测试（node:test，63 个用例：validation / store / secrets / auth-dns / domain-flow / hardening）
 ├── docs/              README 截图
 ├── data/subhub.sqlite 运行时生成（SQLite），删掉即重置
 ├── data/install.json  安装完成标记（删掉它 + subhub.sqlite 可重新走安装向导）
@@ -334,7 +341,7 @@ subhub/
 | POST | `/api/admin/users/:id/reset-password` | 管理员重置用户密码 |
 | POST | `/api/auth/logout-all` | 退出当前账号的所有设备 |
 | GET | `/api/admin/export/all.json` · `/subdomains.csv` | 导出全部数据 / 域名列表 |
-| GET | `/api/admin/logs` | 日志 |
+| GET | `/api/admin/logs` | 日志（分页：`?page` / `?pageSize`，或 `?before` 游标、`?from` / `?to` 时间范围） |
 
 Spaceship 侧用到的三个接口：
 
@@ -436,19 +443,26 @@ Spaceship 不同版本对 CNAME 字段名有差异，默认用 `cname`；若接�
 终端启动日志里的「安装令牌」一行，或服务器上执行 `cat /opt/subhub/data/setup.token`（`install.sh` 结束时也会打印）。令牌一次性使用，安装完成后文件会自动删除。
 
 **Q：忘记密码怎么办？**
-本站不依赖邮件服务：由管理员在「后台 → 用户」点「重置密码」，系统生成随机临时密码（只显示一次）；用户用临时密码登录后会被强制进入改密页，改密前无法进行任何业务操作。管理员自己忘记密码时，在服务器上删除 `data/subhub.sqlite` 中的管理员并重新走安装向导，或手动用 `node server/secrets-cli.js` 之外的方式无法直接改——建议提前保留第二个管理员账号。
+不依赖邮件服务：普通用户在登录页点「忘记密码？」提交申请（系统不会泄露邮箱是否注册），管理员在「后台 → 用户」顶部看到「重置密码申请」，一键生成随机临时密码（只显示一次）；用户用临时密码登录后会被强制进入改密页，改密前无法进行任何业务操作。管理员也可以直接在用户列表点「重置密码」。管理员自己忘记密码时，建议提前保留第二个管理员账号或妥善保管恢复码。
+
+**Q：如何开启两步验证 / 管理员 2FA？**
+登录后在「账户」页找到「两步验证（2FA）」，点击开启，用验证器 App 扫描/手动输入密钥并填写 6 位动态码；成功后页面会展示 8 个一次性恢复码，请离线保存。之后登录需要先输密码再输动态码或恢复码。关闭时需输入当前密码与验证码。
 
 **Q：为什么上传的 A 记录填 `127.0.0.1` 被拒绝？**
 内置防内网探测：`A / AAAA` 不允许指向内网、回环、链路本地与保留地址。如确有内部测试需求，可在数据库设置项 `allowPrivateIps` 自行承担风险开启。
 
 **Q：用户操作提示「操作过于频繁」？**
-内置按用户限流（默认 12 次/分钟、300 次/天）和注册限流（单 IP 5 次/小时、全站 50 次/天）；可在 `.env` 调整 `DNS_WRITE_PER_MINUTE`、`DNS_WRITE_PER_DAY`、`REGISTER_PER_IP_HOUR`、`REGISTER_DAILY_LIMIT` 后重启。
+内置按用户限流（普通用户 12 次/分钟、300 次/天；管理员同样受限，默认 36 次/分钟、900 次/天，防止会话被劫持后无限下发 DNS 记录）和注册限流（单 IP 5 次/小时、全站 50 次/天）；可在 `.env` 调整 `DNS_WRITE_PER_MINUTE`、`DNS_WRITE_PER_DAY`、`ADMIN_WRITE_PER_MINUTE`、`ADMIN_WRITE_PER_DAY`、`REGISTER_PER_IP_HOUR`、`REGISTER_DAILY_LIMIT` 后重启。
 
 **Q：怎么开启邀请码注册？**
 在 `.env` 设置 `REGISTER_INVITE_CODE=你的邀请码` 后重启，注册表单会要求填写邀请码。
 
 **Q：日志和备份怎么管理？**
-日志默认保留最近 20000 条、90 天（`LOG_LIMIT` / `LOG_RETENTION_DAYS`），写入时内存缓冲 1 秒合并批量落库；后台概览可一键导出全部数据 JSON，域名审核页可导出 CSV，建议定期把 `data/` 目录打包备份（含 `subhub.sqlite` 与 `secrets.enc`，主密钥需一并妥善保管）。
+日志默认保留最近 20000 条、180 天（`LOG_LIMIT` / `LOG_RETENTION_DAYS`），写入时内存缓冲 1 秒合并批量落库；后台「操作日志」支持分页（每页 100 / 200 / 500 条，可翻到任意历史记录；接口为 `GET /api/admin/logs?page=2&pageSize=200`，也支持 `?before=<ISO 时间>` 游标和 `?from=` / `?to=` 时间范围）；后台概览可一键导出全部数据 JSON，域名审核页可导出 CSV。自动备份：`install.sh` 会注册每日 03:00 的 `subhub-backup.timer`，调用 `scripts/backup.sh`（SQLite `VACUUM INTO` 一致性快照 + `secrets.enc`，默认保留 7 份到 `/var/backups/subhub`，可用 `BACKUP_DIR` / `BACKUP_KEEP` 调整）；也可手动执行 `sudo bash /opt/subhub/scripts/backup.sh`。归档内含加密凭证，请与 `.env` 里的 `APP_MASTER_KEY` **分开保管**、成对恢复；若站点尚未配置 DNS 凭证（无 `data/secrets.enc`），脚本会输出「本包不含 DNS 凭证（当前未配置）」。
+**定时备份仅 Linux/systemd**（由 `install.sh` 注册）。Windows / Git Bash 下可手动运行 `APP_DIR=/c/subhub BACKUP_DIR=/c/backups/subhub bash scripts/backup.sh`（脚本本身可在 Git Bash 跑通）；需要每日自动执行时，在「任务计划程序」新建任务，操作填：程序 `C:\Program Files\Git\bin\bash.exe`，参数 `-lc "APP_DIR=/c/subhub BACKUP_DIR=/c/backups/subhub bash /c/subhub/scripts/backup.sh"`。
+
+**Q：如何监控存活与指标？**
+`GET /healthz` 返回 JSON（`ok`、`db`、`uptime`、`setupRequired`），SQLite 不可读时返回 503；`GET /metrics` 输出 Prometheus 文本指标（子域状态、用户数、日志行数、孤儿队列、待处理改密申请、限流拒绝、DNS 写失败等），需管理员会话、`METRICS_TOKEN` 请求头/查询参数，或本机回环直连（经反代时请配置 `METRICS_TOKEN`）。
 
 ---
 
@@ -458,8 +472,8 @@ Spaceship 不同版本对 CNAME 字段名有差异，默认用 `cname`；若接�
 
 1. 后台把「自动通过」关掉，改为人工审核；
 2. 保留词里加上品牌名、常见钓鱼词（`paypal` `apple` `verify` 等）；
-3. 前置 Nginx / CDN 限速，或接入 Cloudflare Turnstile 到注册与申请表单；
-4. 定期备份 `data/` 目录（含 `subhub.sqlite`），发现违规子域直接删除（同时会清掉线上记录）。
+3. 前置 Nginx / CDN 限速；注册表单可配置内置的 Cloudflare Turnstile（`TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`）；
+4. 启用内置每日自动备份（`scripts/backup.sh` + `subhub-backup.timer`），发现违规子域直接删除（同时会清掉线上记录）。
 
 本项目对违法违规用途不承担任何责任，请自行做好审核。
 
@@ -610,7 +624,7 @@ Open `http://SERVER_IP:3001/install` in a browser (open port 3001 in the securit
 node --test          # requires Node >= 22, no extra dependencies
 ```
 
-57 test cases covering prefix / record value / CNAME / TTL validation, private-address blocking, quota and duplicate checks, first-subdomain review, per-user quota overrides, record CRUD and reconciliation (including unknown-record pruning), delete-failure orphan queue and retry, report flagging/unflagging and threat counting, forced password change, quota accounting for suspended domains, loopback-by-default binding and batched log flushing, AES-256-GCM credential encryption and legacy format compatibility, SQLite storage and legacy `db.json` migration, password policy, hashing and login rate limiting, limiter eviction, client IP resolution, DNS provider metadata, and public-IPv4 validation for the default target IP.
+63 test cases covering prefix / record value / CNAME / TTL validation, private-address blocking, quota and duplicate checks, first-subdomain review, per-user quota overrides, record CRUD and reconciliation (including unknown-record pruning), delete-failure orphan queue and retry, report flagging/unflagging and threat counting, forced password change, quota accounting for suspended domains, loopback-by-default binding and batched log flushing, AES-256-GCM credential encryption and legacy format compatibility, SQLite storage and legacy `db.json` migration, password policy, hashing and login rate limiting, limiter eviction, admin write throttling, TOTP two-factor auth / recovery codes, optional Turnstile registration check, settings-change audit diffs, health check and password-reset request persistence, admin log pagination (501st entry / cursor / time range), client IP resolution, DNS provider metadata, and public-IPv4 validation for the default target IP.
 
 ### 1.7 Storage and multi-instance
 
@@ -624,18 +638,19 @@ node --test          # requires Node >= 22, no extra dependencies
 
 - **Setup token**: while uninstalled, the server generates a one-time `data/setup.token` (mode 600) and prints it on startup; submitting the wizard requires it, and it is deleted right after installation. Without a token, installation is only allowed from loopback.
 - **Private address blocking**: `A / AAAA` records cannot point to private, loopback, link-local or reserved ranges (`10.x`, `127.x`, `192.168.x`, `169.254.x`, etc.), preventing SSRF / internal probing. TLS certificate checks only connect to public addresses.
-- **Registration controls**: `REGISTER_PER_IP_HOUR` (default 5) registrations per IP per hour and `REGISTER_DAILY_LIMIT` (default 50) per day; optional `REGISTER_INVITE_CODE`; a new user's first subdomain always requires manual approval by default (can be turned off in Admin).
-- **Write throttling**: per-user DNS writes are limited to 12/min and 300/day (configurable), returning 429 when exceeded; public prefix checks and abuse reports have separate buckets; limiter maps are swept and size-capped.
+- **Registration controls**: `REGISTER_PER_IP_HOUR` (default 5) registrations per IP per hour and `REGISTER_DAILY_LIMIT` (default 50) per day; optional `REGISTER_INVITE_CODE`; **optional human verification**: configure `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile) to require a challenge on registration (unset = disabled); a new user's first subdomain always requires manual approval by default (can be turned off in Admin).
+- **Write throttling**: per-user DNS writes are limited to 12/min and 300/day (configurable), returning 429 when exceeded; **admins are throttled too** — 36/min and 900/day by default (`ADMIN_WRITE_PER_MINUTE` / `ADMIN_WRITE_PER_DAY`, 3× the regular limits) so a hijacked admin session cannot push DNS records without bound; public prefix checks and abuse reports have separate buckets; limiter maps are swept and size-capped.
+- **Two-factor authentication (TOTP)**: enable from the Account page (Google Authenticator / 1Password, RFC 6238, zero third-party deps). Enabling shows 8 one-time recovery codes (stored hashed, invalidated on use). Login asks for password first, then a 6-digit code or recovery code; 5 failed attempts lock verification for 10 minutes. Recommended for admins.
 - **Login protection**: unified `getClientIp()` only trusts `X-Forwarded-For` when the connection comes from a local loopback proxy (`TRUST_PROXY` configurable); 8 attempts per IP + email per 10 minutes plus a looser 50 per account, so an attacker cannot lock out the admin by email alone.
 - **No silent delete failures**: if deleting live DNS records fails (non-auth error), the subdomain is queued as an orphan in Admin → Overview for retry instead of pretending success.
 - **Bidirectional reconciliation**: besides backfilling missing records, reconciliation lists extra records on the provider that were not created by the platform; optional "auto-prune unknown records" (off by default) removes them during reconciliation.
 - **Abuse flagging (non-disruptive)**: when a hosted domain gets reports from ≥3 distinct source IPs, or ≥3 distinct report reasons, within 24 hours it is automatically flagged for review (yellow notice on the user side) while DNS stays online (`REPORT_AUTO_SUSPEND` tunable / 0 to disable). In Admin → Domain review → Flagged, one click on **No issue found** clears the flag and bulk-ignores all pending reports for that domain, or use **Suspend DNS**. Counting: one source IP + one domain + one reason counts once per 24 hours (sources are stored as anonymous hashes, never plaintext IPs); different IPs and different reasons count separately, so the cap is sources × reasons.
 - **Emergency pause**: Admin → Settings has a one-click switch to stop all new requests and DNS writes.
-- **Sessions & passwords**: disabling a user or resetting a password revokes all their sessions; "Sign out all devices" is available; password change keeps only the current session; common weak passwords are rejected; admins can reset user passwords without email (random temporary password). **Forced password change**: accounts reset by an admin (`mustChangePassword`) are held on the change-password page after login, and the server rejects every business API (e.g. requesting a subdomain) until the password is changed.
+- **Sessions & passwords**: disabling a user or resetting a password revokes all their sessions; "Sign out all devices" is available; password change keeps only the current session; common weak passwords are rejected; admins can reset user passwords without email (random temporary password). **Forced password change**: accounts reset by an admin (`mustChangePassword`) are held on the change-password page after login, and the server rejects every business API (e.g. requesting a subdomain) until the password is changed. **Forgot-password requests**: the login page can submit a reset request without revealing whether an email is registered; admins see the queue at the top of Admin → Users and generate a temporary password with one click (forced change on first login).
 - **Quota accounting**: suspended domains (under admin action) and rejected ones do **not** count toward the user's quota, so the user can request new subdomains.
 - **Dangerous-action confirmation**: switching DNS provider, adding/removing root domains, and an admin **suspending DNS** or **deleting a user's domain** all require the current admin password.
 - **Headers & static files**: CSP, `Permissions-Policy` and `X-Content-Type-Options` are always sent; HSTS is added only over HTTPS (direct TLS, reverse proxy sending `X-Forwarded-Proto: https`, or an https `PUBLIC_URL`; per RFC 6797 browsers ignore HSTS on plain HTTP); static serving rejects dotfiles and out-of-root paths; state-changing requests validate `Origin` / `Sec-Fetch-Site`.
-- **Observability & backup**: logs keep **20000 entries / 90 days** by default (`LOG_LIMIT` / `LOG_RETENTION_DAYS`); `log()` buffers in memory and flushes in batches about once per second (`scheduleLogFlush`, logs table only; also flushed on shutdown, close and cross-instance sync) instead of diffing the whole database per entry; Admin can export all data as JSON and subdomains as CSV; `APP_MASTER_KEY` supports `file:/run/secrets/xxx` references to separate the key from the ciphertext.
+- **Observability & backup**: logs keep **20000 entries / 180 days** by default (`LOG_LIMIT` / `LOG_RETENTION_DAYS`); `log()` buffers in memory and flushes in batches about once per second (`scheduleLogFlush`, logs table only; also flushed on shutdown, close and cross-instance sync) instead of diffing the whole database per entry; Admin can export all data as JSON and subdomains as CSV; `APP_MASTER_KEY` supports `file:/run/secrets/xxx` references to separate the key from the ciphertext. **Health & metrics**: `/healthz` reports process + SQLite status (503 if the DB is unreadable); `/metrics` exposes Prometheus text metrics (subdomains by status, users, log rows, orphan queue, open password requests, rate-limit rejections, DNS write failures). It requires an admin session, `METRICS_TOKEN`, or loopback access. **Automatic backups**: `scripts/backup.sh` takes a consistent SQLite `VACUUM INTO` snapshot plus `secrets.enc` (if no credentials are configured the archive omits it and the script explicitly prints "本包不含 DNS 凭证（当前未配置）"); `install.sh` registers a daily 03:00 systemd timer keeping 7 copies in `/var/backups/subhub` (the timer is Linux/systemd only; see FAQ for Windows).
 
 ---
 
@@ -703,7 +718,7 @@ Under Admin → Site Settings → Root domains, add the domains you want to dist
 
 ### Accounts and login (built-in account system)
 
-This project uses **only its own account system**: the login page lets users register / sign in with email + password (`scrypt` salted hash, HttpOnly session cookie, 7 days). Admins can disable accounts and change roles under "Users".
+This project uses **only its own account system**: the login page lets users register / sign in with email + password (`scrypt` salted hash, HttpOnly session cookie, 7 days). Optional TOTP two-factor auth, optional Cloudflare Turnstile human verification on registration, and a "Forgot password?" reset request flow are built in. Admins can disable accounts and change roles under "Users".
 
 Single sign-on (SSO) has been removed entirely — no external auth service is required and there are no `SSO_*` settings.
 
@@ -714,7 +729,7 @@ Single sign-on (SSO) has been removed entirely — no external auth service is r
 - Request a subdomain: choose root domain → enter prefix → choose `A / AAAA / CNAME / TXT` → enter target → choose TTL
 - Domain list: status, one-click copy, change target (automatically deletes old record before writing the new one), delete (also removes the live record; failures are queued for cleanup)
 - Detail page: SSL certificate, root-domain expiry, resolution mode, DNS record CRUD; certificate cache 10 min, DNS lookup cache 60 s, and "Refresh check" bypasses both
-- Quota and "Active / Pending review / Suspended" statistics; account page supports "Sign out all devices"
+- Quota and "Active / Pending review / Suspended" statistics; account page supports "Sign out all devices" and enabling / disabling TOTP two-factor authentication
 
 ### Admin side
 
@@ -724,8 +739,9 @@ Single sign-on (SSO) has been removed entirely — no external auth service is r
 - Site settings: site name, tagline, open registration, auto-approve, first-subdomain review, emergency pause, per-user limit, risk notice, reserved prefixes, root domains, auto-prune unknown records, **DNS provider switching and credential management** (admin password required)
 - **Reconcile DNS**: backfill missing records, correct status, list unknown records on the provider (optionally prune), and retry orphaned deletions
 - **Reports**: repeated reports flag the domain for review without interrupting DNS; admins can clear the flag and bulk-ignore that domain's pending reports, suspend records, or handle / ignore / reopen individual reports
+- **Password reset requests**: requests submitted from the login page's "Forgot password?" appear at the top of Admin → Users, with one-click temporary password (forced change) or ignore
 - **Export**: full data JSON (`/api/admin/export/all.json`) and subdomains CSV (`/api/admin/export/subdomains.csv`)
-- Activity logs (20000 entries / 90 days by default; tune with `LOG_LIMIT` / `LOG_RETENTION_DAYS`; flushed in ~1 s batches)
+- Activity logs (20000 entries / 180 days by default; tune with `LOG_LIMIT` / `LOG_RETENTION_DAYS`; flushed in ~1 s batches; paged in the UI so all entries remain reachable — API supports `?page` / `?pageSize`, `?before` cursor, and `?from` / `?to` time ranges; site-setting changes record old → new values)
 
 ### Built-in validation
 
@@ -738,9 +754,9 @@ Single sign-on (SSO) has been removed entirely — no external auth service is r
 | CNAME / MX | Must be a valid domain and cannot point under the root domain; optional blocked suffixes |
 | TTL | Unified 60–86400 seconds for both requests and record edits (free tiers are still clamped to 600) |
 | Quota | Site default (10) with per-user overrides |
-| Writes | 12/min and 300/day per user (configurable) |
-| Registration | 5/hour per IP, 50/day site-wide (configurable), optional invite code, first-subdomain review |
-| Login | 8 attempts per IP + email per 10 minutes, 50 per account |
+| Writes | 12/min and 300/day per user (configurable); 36/min and 900/day for admins (configurable, no longer exempt) |
+| Registration | 5/hour per IP, 50/day site-wide (configurable), optional invite code / Turnstile challenge, first-subdomain review |
+| Login | 8 attempts per IP + email per 10 minutes, 50 per account; 5 TOTP attempts per 10 minutes |
 
 ---
 
@@ -752,7 +768,8 @@ subhub/
 ├── server/
 │   ├── index.js       HTTP entry, static files, graceful shutdown
 │   ├── http.js        Minimal router / middleware / static files (zero deps)
-│   ├── api.js         All REST routes
+│   ├── api.js         Router mount and middleware entry
+│   ├── routes/        Route modules: public / auth / user / admin (+ shared helpers & write limiters)
 │   ├── setup.js       Web setup wizard: state detection, writes .env and encrypted credentials, creates admin
 │   ├── provider-config.js  Switch DNS provider / save credentials (writes secrets.enc and .env)
 │   ├── auth.js        scrypt passwords, sessions, permission middleware
@@ -767,13 +784,17 @@ subhub/
 │   ├── store.js       SQLite storage (WAL, row-level upsert, multi-instance sync, legacy migration)
 │   ├── limits.js      Rate limiters / TTL caches (swept and size-capped)
 │   ├── net-guard.js   Client IP resolution + private-address checks
+│   ├── totp.js        TOTP two-factor auth (RFC 6238) and recovery codes
+│   ├── turnstile.js   Optional Cloudflare Turnstile human verification
+│   ├── metrics.js     Runtime counters for /metrics
 │   ├── password-policy.js  Weak password checks
 │   └── config.js      .env parser
+├── scripts/backup.sh  Backup script (VACUUM INTO + secrets.enc, keeps recent N copies)
 ├── public/
 │   ├── index.html
 │   ├── install.html   Web setup wizard page
 │   └── assets/{style.css, app.js, boot.js, install.css, install.js}
-├── tests/             Unit tests (node:test, 57 cases: validation / store / secrets / auth-dns / domain-flow / hardening)
+├── tests/             Unit tests (node:test, 63 cases: validation / store / secrets / auth-dns / domain-flow / hardening)
 ├── docs/              README screenshots
 ├── data/subhub.sqlite Generated at runtime (SQLite); delete to reset
 ├── data/install.json  Installation marker (delete it + subhub.sqlite to run the wizard again)
@@ -807,8 +828,7 @@ subhub/
 | POST | `/api/admin/users/:id/reset-password` | Admin resets a user's password |
 | POST | `/api/auth/logout-all` | Sign out all devices for the current account |
 | GET | `/api/admin/export/all.json` · `/subdomains.csv` | Export all data / subdomains list |
-| GET | `/api/admin/logs` | Logs |
-| GET | `/api/admin/logs` | Logs |
+| GET | `/api/admin/logs` | Logs (paged: `?page` / `?pageSize`, or `?before` cursor, `?from` / `?to` range) |
 
 The three Spaceship endpoints used:
 
@@ -910,19 +930,26 @@ The setup wizard has not been submitted yet (or `data/install.json` failed to wr
 See the "安装令牌" line in the startup log, or run `cat /opt/subhub/data/setup.token` on the server (`install.sh` also prints it). It is single-use and deleted after installation.
 
 **Q: Forgot the password?**
-No email service is required: an admin can click "Reset password" under Admin → Users to generate a random temporary password (shown once). If the only admin forgets the password, remove the admin from `data/subhub.sqlite` and re-run the wizard, or keep a second admin account in advance.
+No email service is required: users click "Forgot password?" on the login page (the response never reveals whether an email is registered); admins see the request at the top of Admin → Users and generate a random temporary password (shown once), which forces a password change on first login. Admins can also click "Reset password" directly in the user list. If the only admin forgets the password, keep a second admin account or your recovery codes in advance.
+
+**Q: How do I enable two-factor authentication (admin 2FA)?**
+Open Account → Two-factor authentication (2FA), click enable, add the secret to your authenticator app and enter the 6-digit code. The page then shows 8 one-time recovery codes — store them offline. Login asks for the password first, then a TOTP code or recovery code. Disabling requires the current password plus a code.
 
 **Q: Why was an A record pointing to `127.0.0.1` rejected?**
 Built-in SSRF protection blocks private, loopback, link-local and reserved addresses. For internal testing you can opt in at your own risk via the `allowPrivateIps` setting.
 
 **Q: Users see "Too many requests"?**
-Per-user write throttling (12/min, 300/day) and registration throttling (5/hour per IP, 50/day site-wide) are enabled; adjust `DNS_WRITE_PER_MINUTE`, `DNS_WRITE_PER_DAY`, `REGISTER_PER_IP_HOUR`, `REGISTER_DAILY_LIMIT` in `.env` and restart.
+Per-user write throttling (12/min, 300/day for regular users; admins are throttled too at 36/min, 900/day by default so a hijacked admin session cannot push DNS records without bound) and registration throttling (5/hour per IP, 50/day site-wide) are enabled; adjust `DNS_WRITE_PER_MINUTE`, `DNS_WRITE_PER_DAY`, `ADMIN_WRITE_PER_MINUTE`, `ADMIN_WRITE_PER_DAY`, `REGISTER_PER_IP_HOUR`, `REGISTER_DAILY_LIMIT` in `.env` and restart.
 
 **Q: How do I enable invite-only registration?**
 Set `REGISTER_INVITE_CODE=your-code` in `.env` and restart; the registration form will require the code.
 
 **Q: How are logs and backups handled?**
-Logs keep the latest 20000 entries for 90 days (`LOG_LIMIT` / `LOG_RETENTION_DAYS`), buffered in memory and flushed in ~1 s batches. Export all data as JSON from the admin overview or subdomains as CSV from the review page; back up the `data/` directory regularly (including `subhub.sqlite` and `secrets.enc`, and keep the master key safe).
+Logs keep the latest 20000 entries for 180 days (`LOG_LIMIT` / `LOG_RETENTION_DAYS`), buffered in memory and flushed in ~1 s batches. Admin → Activity logs is paginated (100 / 200 / 500 per page, reaching any older entry; API: `GET /api/admin/logs?page=2&pageSize=200`, or cursor `?before=<ISO time>` and range `?from=` / `?to=`). Export all data as JSON from the admin overview or subdomains as CSV from the review page. Automatic backups: `install.sh` registers a daily 03:00 `subhub-backup.timer` that runs `scripts/backup.sh` (a consistent SQLite `VACUUM INTO` snapshot plus `secrets.enc`, keeping 7 copies in `/var/backups/subhub`; tune with `BACKUP_DIR` / `BACKUP_KEEP`). You can also run `sudo bash /opt/subhub/scripts/backup.sh` manually. Archives contain encrypted credentials — keep them separate from `APP_MASTER_KEY` and restore them as a pair; when no DNS credentials are configured (`data/secrets.enc` absent), the script prints "本包不含 DNS 凭证（当前未配置）".
+**Scheduled backups are Linux/systemd only** (registered by `install.sh`). On Windows / Git Bash run `APP_DIR=/c/subhub BACKUP_DIR=/c/backups/subhub bash scripts/backup.sh` manually (the script itself works under Git Bash); for a daily schedule, create a Task Scheduler task with program `C:\Program Files\Git\bin\bash.exe` and arguments `-lc "APP_DIR=/c/subhub BACKUP_DIR=/c/backups/subhub bash /c/subhub/scripts/backup.sh"`.
+
+**Q: How do I monitor health and metrics?**
+`GET /healthz` returns JSON (`ok`, `db`, `uptime`, `setupRequired`) and answers 503 if SQLite is unreadable; `GET /metrics` exposes Prometheus text metrics (subdomains by status, users, log rows, orphan queue, open password requests, rate-limit rejections, DNS write failures). It requires an admin session, a `METRICS_TOKEN` header/query parameter, or loopback access (set `METRICS_TOKEN` when behind a reverse proxy).
 
 ---
 
@@ -932,8 +959,8 @@ As a public subdomain distribution site, consider adding a few more layers:
 
 1. Turn off "Auto-approve" in Admin and switch to manual review;
 2. Add brand names and common phishing terms (`paypal` `apple` `verify`, etc.) to reserved words;
-3. Add rate limiting at Nginx / CDN, or integrate Cloudflare Turnstile into registration and request forms;
-4. Back up the `data/` directory (including `subhub.sqlite`) regularly and delete abusive subdomains directly (their live records are removed too).
+3. Add rate limiting at Nginx / CDN; the registration form can use the built-in Cloudflare Turnstile integration (`TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`);
+4. Keep the built-in daily backup running (`scripts/backup.sh` + `subhub-backup.timer`) and delete abusive subdomains directly (their live records are removed too).
 
 This project assumes no responsibility for illegal or abusive use; please moderate responsibly.
 

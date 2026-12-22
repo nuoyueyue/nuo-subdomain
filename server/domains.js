@@ -3,6 +3,7 @@ import { db, save, log, uid } from './store.js';
 import { dns } from './dns/facade.js';
 import { config } from './config.js';
 import { isPublicIp } from './net-guard.js';
+import { incMetric } from './metrics.js';
 
 export const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX'];
 export const MAX_RECORDS = 20;
@@ -217,6 +218,7 @@ async function removeSubRecords(sub) {
 
 /** 非鉴权失败（超时 / 5xx / 网络）时，把残留子域放进待清理队列，管理端可见并可重试 */
 function addOrphan(sub, errMessage) {
+  incMetric('dns_write_failures_total');
   if (!Array.isArray(db.orphans)) db.orphans = [];
   const fqdn = `${sub.label}.${sub.zone}`;
   if (!db.orphans.some((o) => o.zone === sub.zone && o.label === sub.label)) {

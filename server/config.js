@@ -92,8 +92,17 @@ export const config = {
   reviewFirstSubdomain: bool(process.env.REVIEW_FIRST_SUBDOMAIN, true),
   writePerMinute: num(process.env.DNS_WRITE_PER_MINUTE, 12),
   writePerDay: num(process.env.DNS_WRITE_PER_DAY, 300),
+  // 管理员同样受限（会话被劫持时避免无限下发 DNS 记录），默认普通用户的 3 倍
+  adminWritePerMinute: num(process.env.ADMIN_WRITE_PER_MINUTE, 36),
+  adminWritePerDay: num(process.env.ADMIN_WRITE_PER_DAY, 900),
   logLimit: num(process.env.LOG_LIMIT, 20000),
-  logRetentionDays: num(process.env.LOG_RETENTION_DAYS, 90),
+  logRetentionDays: num(process.env.LOG_RETENTION_DAYS, 180),
+  // 可选人机验证（注册）：Cloudflare Turnstile，两项都配置后生效
+  turnstileSiteKey: (process.env.TURNSTILE_SITE_KEY || '').trim(),
+  turnstileSecretKey: (process.env.TURNSTILE_SECRET_KEY || '').trim(),
+  backupDir: (process.env.BACKUP_DIR || '/var/backups/subhub').trim(),
+  backupKeep: num(process.env.BACKUP_KEEP, 7),
+  metricsToken: (process.env.METRICS_TOKEN || '').trim(),
   reportAutoSuspend: num(process.env.REPORT_AUTO_SUSPEND, 3),
   blockedSuffixes: String(process.env.BLOCKED_CNAME_SUFFIXES || '')
     .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),

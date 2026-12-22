@@ -1,8 +1,11 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { config, ROOT } from './config.js';
-import { initStore, syncFromDb, log, saveNow } from './store.js';
-import { ensureAdmin } from './auth.js';
+import { initStore, syncFromDb, log, saveNow, healthCheck, db } from './store.js';
+import { ensureAdmin, attachUser } from './auth.js';
+import { getMetrics } from './metrics.js';
+import { isLoopbackIp } from './net-guard.js';
 import { api } from './api.js';
 import { dns } from './dns/facade.js';
 import { serveStatic, decorate } from './http.js';
@@ -21,9 +24,10 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  const tsOrigin = config.turnstileSiteKey ? ' https://challenges.cloudflare.com' : '';
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+    `default-src 'self'; script-src 'self'${tsOrigin}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'${tsOrigin}; frame-src 'self'${tsOrigin}; frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'`
   );
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
   // HSTS 只在 HTTPS 上下文下发（RFC 6797：HTTP 响应里的 HSTS 会被浏览器忽略）：
@@ -34,6 +38,65 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pending = needsSetup();
+
+  // 健康检查：进程存活 + SQLite 可读；DB 异常返回 503
+  if (url.pathname === '/healthz') {
+    const h = healthCheck();
+    res.statusCode = h.ok ? 200 : 503;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(JSON.stringify({
+      ok: Boolean(h.ok) && !pending,
+      db: h.ok ? 'ok' : 'error',
+      setupRequired: pending,
+      uptime: Math.round(process.uptime()),
+      ...(h.error ? { error: h.error } : {}),
+    }));
+    return;
+  }
+
+  // 运行指标：需管理员会话，或匹配 METRICS_TOKEN（本机 curl / Prometheus 抓取）
+  if (url.pathname === '/metrics') {
+    const token = config.metricsToken;
+    const given = String(req.headers['x-metrics-token'] || url.searchParams.get('token') || '');
+    let allowed = Boolean(token) && given.length === token.length
+      && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token));
+    if (!allowed) {
+      const probe = { headers: req.headers || {}, socket: req.socket };
+      attachUser(probe, res);
+      if (probe.user && probe.user.role === 'admin') allowed = true;
+    }
+    if (!allowed && !token && isLoopbackIp(req.socket.remoteAddress || '')) allowed = true;
+    if (!allowed) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.end('Forbidden: admin session or METRICS_TOKEN required\n');
+      return;
+    }
+    const m = getMetrics();
+    const h = healthCheck();
+    const byStatus = {};
+    for (const s of db.subdomains) byStatus[s.status] = (byStatus[s.status] || 0) + 1;
+    const lines = [
+      '# HELP subhub_uptime_seconds Process uptime in seconds',
+      `subhub_uptime_seconds ${Math.round(process.uptime())}`,
+      `subhub_db_size_bytes ${h.ok ? h.size || 0 : 0}`,
+      `subhub_users ${db.users.length}`,
+      `subhub_subdomains_total ${db.subdomains.length}`,
+      ...Object.entries(byStatus).map(([k, v]) => `subhub_subdomains{status="${k}"} ${v}`),
+      `subhub_logs_rows ${db.logs.length}`,
+      `subhub_orphans ${(db.orphans || []).length}`,
+      `subhub_password_requests_open ${(db.passwordRequests || []).filter((r) => r.status === 'open').length}`,
+      `subhub_rate_limit_rejects_total ${m.rate_limit_rejects_total}`,
+      `subhub_dns_write_failures_total ${m.dns_write_failures_total}`,
+      `subhub_report_flags_total ${m.report_flags_total}`,
+    ];
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(`${lines.join('\n')}\n`);
+    return;
+  }
 
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
     const sub = url.pathname.slice(4) || '/';

@@ -7,3 +7,10 @@ data/
 # 加密凭证（主密钥在 .env，不入库）
 data/secrets.enc
 *.enc
+
+# 本地备份 / 运行产物
+*.sqlite
+*.sqlite-*
+backups/
+upload-to-github*.bat
+*.bundle
